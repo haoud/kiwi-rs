@@ -58,10 +58,7 @@ impl alloc::task::Wake for LocalWaker {
         // be woken up from an interrupt handler (e.g. a timer callback) while
         // the executor of the same CPU is holding the lock.
         if !self.queued.swap(true, Ordering::AcqRel) {
-            self.executor
-                .ready_kernel_tasks
-                .lock_irq_safe()
-                .push_back(self.id);
+            self.executor.ready_kernel_tasks.lock().push_back(self.id);
         }
     }
 }

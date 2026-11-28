@@ -228,7 +228,7 @@ pub fn handle_irq() {
     // SAFETY: The output buffer is full, so reading the data port only
     // retrieves the byte sent by the keyboard.
     let byte = unsafe { DATA.read() };
-    let event = DECODER.lock_irq_safe().advance_state(byte);
+    let event = DECODER.lock().advance_state(byte);
     match event {
         Ok(Some(event)) => keyboard::push_event(event),
         // The byte is a prefix of a scancode made of several bytes (e.g. the

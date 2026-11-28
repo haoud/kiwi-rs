@@ -45,14 +45,14 @@ impl LocalExecutor {
         let task = LocalTask::new(Arc::clone(self), Box::pin(future));
         let id = task.id();
 
-        self.tasks.lock_irq_safe().insert(id, task);
-        self.ready_kernel_tasks.lock_irq_safe().push_back(id);
+        self.tasks.lock().insert(id, task);
+        self.ready_kernel_tasks.lock().push_back(id);
     }
 
     /// Returns true if at least one task is waiting to be polled.
     #[must_use]
     pub fn has_ready_tasks(&self) -> bool {
-        !self.ready_kernel_tasks.lock_irq_safe().is_empty()
+        !self.ready_kernel_tasks.lock().is_empty()
     }
 
     /// Polls all the tasks that are ready at the time this function is called.
@@ -62,17 +62,17 @@ impl LocalExecutor {
     /// time spent in this function and prevents a task that always wakes
     /// itself up from starving the threads of this CPU.
     pub fn run(&self) -> ThreadAction {
-        let pending = self.ready_kernel_tasks.lock_irq_safe().len();
+        let pending = self.ready_kernel_tasks.lock().len();
 
         for _ in 0..pending {
-            let Some(id) = self.ready_kernel_tasks.lock_irq_safe().pop_front() else {
+            let Some(id) = self.ready_kernel_tasks.lock().pop_front() else {
                 break;
             };
 
             // The task may have already completed if it was woken up multiple
             // times before being polled: in that case, the identifier is
             // simply ignored.
-            let Some(mut task) = self.tasks.lock_irq_safe().remove(&id) else {
+            let Some(mut task) = self.tasks.lock().remove(&id) else {
                 continue;
             };
 
@@ -80,7 +80,7 @@ impl LocalExecutor {
             // the task list if it has not completed yet. If it has completed,
             // the task is dropped here, along with its future.
             if task.poll().is_pending() {
-                self.tasks.lock_irq_safe().insert(id, task);
+                self.tasks.lock().insert(id, task);
             }
         }
 

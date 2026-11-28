@@ -143,6 +143,11 @@ impl Scrollback {
         if self.current().len() >= self.width {
             self.new_line();
         }
+        // The current line is only displayed once it is not empty: forget the
+        // oldest line if the current one would exceed the capacity.
+        if self.current().is_empty() && self.lines.len() > self.capacity {
+            self.lines.pop_front();
+        }
         let styled = StyledChar {
             ch,
             fg: self.fg,
