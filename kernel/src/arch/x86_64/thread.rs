@@ -121,6 +121,10 @@ impl LocalContext {
 }
 
 /// A kernel stack.
+///
+/// TODO: Add a guard page below each kernel stack once the kernel manages
+/// its own page tables: a stack overflow currently corrupts the memory
+/// below the stack silently, instead of faulting on the guard page.
 #[derive(Debug)]
 pub struct KernelStack {
     inner: Box<MaybeUninit<KernelStackData>>,
@@ -129,7 +133,13 @@ pub struct KernelStack {
 impl KernelStack {
     /// The default size of the kernel stack in bytes. It must be a multiple
     /// of the page size (4096 bytes), or things could break horribly !
-    pub const SIZE: usize = 4096 * 4;
+    ///
+    /// Unoptimized builds use much more stack than optimized ones (every local
+    /// variable and temporary lives on the stack), so they get a larger stack.
+    #[cfg(debug_assertions)]
+    pub const SIZE: usize = 32 * 4096; // 128 KiB
+    #[cfg(not(debug_assertions))]
+    pub const SIZE: usize = 4 * 4096; // 16 KiB
 
     /// Creates a new kernel stack. The stack is allocated on the heap and is
     /// uninitialized, since Rust does not need the stack to be initialized
