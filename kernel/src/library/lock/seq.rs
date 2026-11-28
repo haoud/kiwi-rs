@@ -66,7 +66,7 @@ impl<T: Copy> Seqlock<T> {
         // at the same time. We also disable IRQs to ensure that
         // this function can be called from an interrupt context without
         // causing a deadlock.
-        let _lock = self.spin.lock_irq_safe();
+        let _lock = self.spin.lock();
 
         // Increment the sequence number to indicate that the data
         // is being written. The sequence number will become odd,

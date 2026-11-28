@@ -233,7 +233,7 @@ pub fn tasks() -> Vec<(usize, TaskState)> {
 pub fn change_current_task_state(state: TaskState) {
     CURRENT_TASK
         .local()
-        .lock_irq_safe()
+        .lock()
         .as_mut()
         .expect("No current task to change state for")
         .state()
