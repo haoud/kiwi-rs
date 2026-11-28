@@ -49,6 +49,18 @@ test-kernel-release:
 test-console:
 	cargo +$(TOOLCHAIN) test --manifest-path kernel/crates/console/Cargo.toml
 
+# Check the formatting and the lints of all the code (kernel with and without
+# the debug console, tests, procedural macros and console crate). Any clippy
+# warning is turned into an error, like in the continuous integration.
+lint:
+	cd kernel && cargo fmt --all -- --check
+	cd kernel && cargo clippy -- -D warnings
+	cd kernel && cargo clippy --features debug-console -- -D warnings
+	cd kernel && cargo clippy --tests --features testing -- -D warnings
+	cd kernel && cargo clippy -p macros -- -D warnings
+	cargo +$(TOOLCHAIN) clippy --manifest-path kernel/crates/console/Cargo.toml \
+		--all-targets -- -D warnings
+
 # Clean the intermediate build files
 clean:
 	cd kernel && cargo clean

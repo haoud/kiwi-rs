@@ -229,6 +229,7 @@ make test
 | `make build-debug` | Build the kernel with the debug console                        |
 | `make run-debug`   | Build and run the kernel with the debug console                |
 | `make test`        | Run all the tests (see [kernel/tests](kernel/tests/README.md)) |
+| `make lint`        | Check the formatting and the lints (rustfmt, clippy)           |
 | `make clean`       | Remove the build files                                         |
 
 `make run` builds the ISO image in `bin/kiwi.iso`, then starts QEMU with 4
