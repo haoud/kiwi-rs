@@ -44,9 +44,9 @@ impl TimerFrequency {
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
     pub const fn from_duration(duration: Duration) -> Self {
-        if duration.as_nanos() < Self::MIN.as_duration().as_nanos() {
+        if duration.as_nanos() < Self::MAX.as_duration().as_nanos() {
             panic!("Timer tick duration is too short");
-        } else if duration.as_nanos() > Self::MAX.as_duration().as_nanos() {
+        } else if duration.as_nanos() > Self::MIN.as_duration().as_nanos() {
             panic!("Timer tick duration is too long");
         } else {
             Self::new((1_000_000_000 / duration.as_nanos()) as u32)
