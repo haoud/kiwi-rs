@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Kiwi logo">
+  <title>Kiwi</title>
+  <defs>
+    <radialGradient id="flesh" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C6EB7C"/>
+      <stop offset="45%" stop-color="#8FD14F"/>
+      <stop offset="100%" stop-color="#4FA22F"/>
+    </radialGradient>
+    <ellipse id="seed" cx="64" cy="38" rx="2.4" ry="5" fill="#2A1B10"/>
+    <line id="ray" x1="64" y1="48" x2="64" y2="16" stroke="#E4F6B8" stroke-width="1.6" stroke-linecap="round" opacity="0.55"/>
+  </defs>
+
+  <!-- Skin -->
+  <circle cx="64" cy="64" r="60" fill="#7A4E2A"/>
+  <!-- Flesh -->
+  <circle cx="64" cy="64" r="53" fill="url(#flesh)"/>
+
+  <!-- Light rays, between the seeds -->
+  <g>
+    <use href="#ray" transform="rotate(18 64 64)"/>
+    <use href="#ray" transform="rotate(54 64 64)"/>
+    <use href="#ray" transform="rotate(90 64 64)"/>
+    <use href="#ray" transform="rotate(126 64 64)"/>
+    <use href="#ray" transform="rotate(162 64 64)"/>
+    <use href="#ray" transform="rotate(198 64 64)"/>
+    <use href="#ray" transform="rotate(234 64 64)"/>
+    <use href="#ray" transform="rotate(270 64 64)"/>
+    <use href="#ray" transform="rotate(306 64 64)"/>
+    <use href="#ray" transform="rotate(342 64 64)"/>
+  </g>
+
+  <!-- Seeds -->
+  <g>
+    <use href="#seed"/>
+    <use href="#seed" transform="rotate(36 64 64)"/>
+    <use href="#seed" transform="rotate(72 64 64)"/>
+    <use href="#seed" transform="rotate(108 64 64)"/>
+    <use href="#seed" transform="rotate(144 64 64)"/>
+    <use href="#seed" transform="rotate(180 64 64)"/>
+    <use href="#seed" transform="rotate(216 64 64)"/>
+    <use href="#seed" transform="rotate(252 64 64)"/>
+    <use href="#seed" transform="rotate(288 64 64)"/>
+    <use href="#seed" transform="rotate(324 64 64)"/>
+  </g>
+
+  <!-- Core -->
+  <circle cx="64" cy="64" r="15" fill="#F5F9DF"/>
+</svg>
