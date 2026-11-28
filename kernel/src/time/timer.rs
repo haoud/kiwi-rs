@@ -66,6 +66,11 @@ pub struct Timer {
 
     /// The callback function to execute when this timer expires.
     callback: Option<TimerCallback>,
+
+    /// The number of periods of a periodic timer that elapsed after its
+    /// deadline before its callback could run, and that are therefore skipped.
+    /// See [`Timer::missed_periods`].
+    missed: u64,
 }
 
 impl Timer {
@@ -79,6 +84,7 @@ impl Timer {
             mode,
             deadline,
             callback: Some(callback),
+            missed: 0,
         }
     }
 
@@ -91,16 +97,24 @@ impl Timer {
             }
 
             if let TimerMode::Periodic(period) = self.mode {
+                // The deadlines that passed while the timer was waiting to be
+                // handled are skipped: the callback is told how many of them
+                // were missed instead of being run once for each of them.
+                self.missed = if period > Duration::ZERO {
+                    self.lateness().as_nanos() / period.as_nanos()
+                } else {
+                    0
+                };
+
                 // A periodic timer stays active while its callback runs, so
                 // that the callback (or anyone else) can cancel it by dropping
                 // one of its guards: it is only registered again if it is
                 // still active afterwards.
                 (callback)(&mut self);
                 if self.guard.is_active() {
-                    // Keep the original phase, but skip the periods that were
-                    // missed (e.g. if the timer interrupts were delayed), to
-                    // avoid running the callback again immediately for each
-                    // of them.
+                    // Keep the original phase: the next deadline is the first
+                    // one of the periodic sequence that is still to come, even
+                    // if the callback itself took more than a period.
                     let now = Instant::now();
                     self.deadline += period;
                     if self.deadline <= now && period > Duration::ZERO {
@@ -127,6 +141,43 @@ impl Timer {
         } else {
             log::warn!("Called run_callback on a timer with no callback !");
         }
+    }
+
+    /// Returns how long after its deadline the timer is handled, or zero if its
+    /// deadline is still to come. In a callback, this is the delay between the
+    /// deadline of the timer and the execution of the callback, caused by the
+    /// resolution of the kernel timer or by the interrupts being disabled.
+    ///
+    /// # Context
+    /// Like [`Timer::missed_periods`], this is meant to be called in the
+    /// callback of the timer: it is measured against the deadline being
+    /// handled, which is replaced by the next one once the callback of a
+    /// periodic timer returns.
+    #[must_use]
+    pub fn lateness(&self) -> Duration {
+        Instant::now().duration_since(self.deadline)
+    }
+
+    /// Returns, in the callback of a periodic timer, the number of periods
+    /// that elapsed between the deadline of the timer and the execution of the
+    /// callback (the lateness divided by the period, rounded down). Those
+    /// deadlines are skipped: the callback runs once, and the next deadline is
+    /// the next one of the periodic sequence, so the timer keeps its phase. A
+    /// callback that must account for every period (e.g. to measure time) can
+    /// use this count to catch up.
+    ///
+    /// This is always 0 for a one-shot timer, and in the callback of a periodic
+    /// timer that runs on time.
+    ///
+    /// # Context
+    /// This is only meaningful in the callback of the timer, where it is
+    /// computed just before the callback runs. Outside of the callback, the
+    /// only reachable `Timer` is one that has not been registered yet (a
+    /// registered timer belongs to the timer manager), for which this is
+    /// always 0.
+    #[must_use]
+    pub fn missed_periods(&self) -> u64 {
+        self.missed
     }
 
     /// Rearms the timer. This can be used to reactivate a timer that has been
