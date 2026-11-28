@@ -86,3 +86,72 @@ impl SubAssign<Duration> for Instant {
         self.0 -= rhs;
     }
 }
+
+/// Tests of [`Instant`], which follows the usual semantics of a monotonic
+/// clock (like `std::time::Instant`).
+#[cfg(test)]
+mod tests {
+    use super::Instant;
+    use crate::test::ktest;
+    use crate::time::{duration::Duration, jiffies};
+
+    #[ktest]
+    fn now_follows_the_tick_counter() {
+        let (ticks, now) = (jiffies::jiffies(), Instant::now());
+        let (later_ticks, later) = (jiffies::jiffies(), Instant::now());
+        // The counter may have changed between the two readings.
+        assert!(
+            later - now
+                <= Duration::from(later_ticks) - Duration::from(ticks) + jiffies::Tick::DURATION
+        );
+    }
+
+    #[ktest]
+    fn clock_is_monotonic() {
+        let mut previous = Instant::now();
+        for _ in 0..100_000 {
+            let now = Instant::now();
+            assert!(now >= previous, "The clock went backwards");
+            previous = now;
+        }
+    }
+
+    #[ktest]
+    fn instant_arithmetic() {
+        let start = Instant::now();
+        let later = start + Duration::from_millis(30);
+        assert!(later > start);
+        assert_eq!(later - start, Duration::from_millis(30));
+        assert_eq!(later - Duration::from_millis(30), start);
+
+        let mut moving = start;
+        moving += Duration::from_millis(5);
+        assert_eq!(moving - start, Duration::from_millis(5));
+        moving -= Duration::from_millis(5);
+        assert_eq!(moving, start);
+    }
+
+    #[ktest]
+    fn duration_since_an_earlier_instant() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        assert_eq!(later.duration_since(start), Duration::from_secs(1));
+        assert_eq!(start.duration_since(start), Duration::ZERO);
+    }
+
+    #[ktest]
+    fn duration_since_a_later_instant_saturates_to_zero() {
+        let start = Instant::now();
+        assert_eq!(
+            start.duration_since(start + Duration::from_secs(1)),
+            Duration::ZERO
+        );
+    }
+
+    #[ktest]
+    fn elapsed_time_grows() {
+        let start = Instant::now();
+        crate::test::wait::for_duration(Duration::from_millis(20));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+    }
+}

@@ -179,3 +179,89 @@ impl Step for Frame {
         Some(Self(Physical::try_new(addr)?))
     }
 }
+
+/// Tests of the physical frames (page-aligned physical addresses) and their
+/// indexes. The index of a frame is its address divided by the page size.
+#[cfg(test)]
+mod tests {
+    use crate::test::ktest;
+    use alloc::{format, vec::Vec};
+
+    use super::{Frame, Index};
+    use crate::arch::addr::{AllMemory, PAGE_SIZE, Physical};
+
+    fn physical(address: usize) -> Physical<AllMemory> {
+        Physical::new(address)
+    }
+
+    #[ktest]
+    fn frame_of_an_aligned_address() {
+        let frame = Frame::new(physical(3 * PAGE_SIZE));
+        assert_eq!(frame.physical(), physical(3 * PAGE_SIZE));
+        assert_eq!(frame.as_usize(), 3 * PAGE_SIZE);
+        assert_eq!(frame.index(), Index::new(3));
+        assert_eq!(usize::from(frame), 3 * PAGE_SIZE);
+    }
+
+    #[ktest(should_panic)]
+    fn frame_of_an_unaligned_address_panics() {
+        let _ = Frame::new(physical(PAGE_SIZE + 1));
+    }
+
+    #[ktest]
+    fn aligning_constructors() {
+        let address = physical(2 * PAGE_SIZE + 10);
+        assert_eq!(Frame::new_align_down(address).index().value(), 2);
+        assert_eq!(Frame::new_align_up(address).index().value(), 3);
+        let aligned = physical(2 * PAGE_SIZE);
+        assert_eq!(Frame::new_align_up(aligned), Frame::new_align_down(aligned));
+    }
+
+    #[ktest]
+    fn index_and_address_conversions() {
+        let index = Index::new(7);
+        assert_eq!(index.value(), 7);
+        assert_eq!(usize::from(index), 7);
+        assert_eq!(index.physical(), physical(7 * PAGE_SIZE));
+        assert_eq!(Index::from(physical(7 * PAGE_SIZE + 123)), index);
+        assert_eq!(Index::from(Frame::new(physical(7 * PAGE_SIZE))), index);
+    }
+
+    #[ktest]
+    fn frames_can_be_iterated_as_a_range() {
+        let start = Frame::new(physical(PAGE_SIZE));
+        let end = Frame::new(physical(5 * PAGE_SIZE));
+        let frames: Vec<_> = (start..end).map(|frame| frame.index().value()).collect();
+        assert_eq!(frames, [1, 2, 3, 4]);
+        assert_eq!((start..=end).count(), 5);
+        assert_eq!((end..start).count(), 0);
+    }
+
+    #[ktest]
+    fn stepping_out_of_the_physical_address_space_stops() {
+        use core::iter::Step;
+        let last = Frame::new_align_down(physical((1 << 52) - 1));
+        assert_eq!(Step::forward_checked(last, 1), None);
+        assert_eq!(Step::backward_checked(Frame::new(physical(0)), 1), None);
+        assert_eq!(
+            Step::forward_checked(Frame::new(physical(0)), usize::MAX),
+            None
+        );
+        let first = Frame::new(physical(0));
+        assert_eq!(
+            Step::forward_checked(first, 2),
+            Some(Frame::new(physical(2 * PAGE_SIZE)))
+        );
+        assert_eq!(
+            Step::steps_between(&first, &Frame::new(physical(4 * PAGE_SIZE))),
+            (4, Some(4))
+        );
+    }
+
+    #[ktest]
+    fn frames_are_displayed_as_addresses() {
+        let frame = Frame::new(physical(0x2000));
+        assert_eq!(format!("{frame}"), "0x0000000000002000");
+        assert_eq!(format!("{frame:x}"), "2000");
+    }
+}

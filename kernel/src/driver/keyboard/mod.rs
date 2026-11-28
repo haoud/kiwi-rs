@@ -120,3 +120,104 @@ pub fn poll_event(cx: &mut Context<'_>) -> Poll<KeyEvent> {
 pub async fn next_event() -> KeyEvent {
     poll_fn(poll_event).await
 }
+
+/// Tests of the queue of key events, documented as a FIFO of bounded capacity
+/// that drops the new events when it is full, and wakes up the task waiting for
+/// an event when an event is pushed. No key is pressed during the tests.
+#[cfg(test)]
+mod tests {
+    use crate::test::ktest;
+    use alloc::{sync::Arc, task::Wake, vec::Vec};
+    use core::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Waker},
+    };
+
+    use super::{KeyCode, KeyEvent, KeyState};
+
+    /// A waker counting how many times it was woken up.
+    struct CountingWaker(AtomicUsize);
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Pops an event without waiting, or returns `None` if the queue is empty.
+    fn try_pop() -> Option<KeyEvent> {
+        let mut context = Context::from_waker(Waker::noop());
+        match super::poll_event(&mut context) {
+            Poll::Ready(event) => Some(event),
+            Poll::Pending => None,
+        }
+    }
+
+    /// Empties the queue.
+    fn drain() {
+        while try_pop().is_some() {}
+    }
+
+    /// Returns a distinct event for each index.
+    fn event(index: usize) -> KeyEvent {
+        const CODES: [KeyCode; 4] = [KeyCode::A, KeyCode::B, KeyCode::C, KeyCode::D];
+        let state = if (index / CODES.len()).is_multiple_of(2) {
+            KeyState::Down
+        } else {
+            KeyState::Up
+        };
+        KeyEvent::new(CODES[index % CODES.len()], state)
+    }
+
+    #[ktest]
+    fn events_are_received_in_order() {
+        drain();
+        for i in 0..10 {
+            super::push_event(event(i));
+        }
+        for i in 0..10 {
+            assert_eq!(try_pop(), Some(event(i)));
+        }
+        assert_eq!(try_pop(), None);
+    }
+
+    #[ktest]
+    fn full_queue_drops_the_new_events() {
+        drain();
+        // Find the capacity of the queue: push events until one is dropped.
+        let mut pushed = 0;
+        for i in 0..1000 {
+            super::push_event(event(i % 8));
+            pushed += 1;
+        }
+        let mut received = Vec::new();
+        while let Some(event) = try_pop() {
+            received.push(event);
+        }
+        assert!(
+            !received.is_empty() && received.len() < pushed,
+            "The queue is not bounded"
+        );
+        // The oldest events are kept, in order.
+        for (i, event) in received.iter().enumerate() {
+            assert_eq!(*event, self::event(i % 8));
+        }
+    }
+
+    #[ktest]
+    fn pushing_an_event_wakes_up_the_waiting_task() {
+        drain();
+        let waker = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let as_waker = Waker::from(Arc::clone(&waker));
+        let mut context = Context::from_waker(&as_waker);
+        assert!(super::poll_event(&mut context).is_pending());
+
+        super::push_event(event(0));
+        assert_eq!(
+            waker.0.load(Ordering::SeqCst),
+            1,
+            "The waiting task was not woken up"
+        );
+        assert_eq!(super::poll_event(&mut context), Poll::Ready(event(0)));
+    }
+}

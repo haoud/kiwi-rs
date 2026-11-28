@@ -41,62 +41,16 @@ pub fn allocate(size: usize, align: usize) -> *mut u8 {
     assert!(align <= PAGE_SIZE, "Alignment must be at most a page size");
     assert!(size > 0, "Size must be greater than zero");
 
-    let mut mmap_lock = BOOT_MEMORY_MAP.lock();
-    let mmap = mmap_lock
+    let start = BOOT_MEMORY_MAP
+        .lock()
         .as_mut()
-        .expect("Boot memory map not initialized or already reclaimed");
-    let block_start;
-    let block_end;
+        .expect("Boot memory map not initialized or already reclaimed")
+        .allocate(size, align)
+        .expect("Not enough free memory to satisfy the allocation request");
 
-    // Find a free memory region that can accommodate the requested block of
-    // memory with the required alignment, and update the region to reflect the
-    // allocated block. This is a simple first-fit algorithm that iterates over
-    // the free regions in the memory map and finds the first one that can
-    // accommodate the requested block and updates `block_start` and `block_end`
-    // to the start and end addresses of the allocated block.
-    let allocated = {
-        let free_entry = mmap
-            .regions
-            .iter_mut()
-            .filter(|entry| entry.kind == arch::mem::MemoryKind::Free)
-            .find(|entry| {
-                let aligned_start = entry.start.align_up(align);
-                entry.end >= aligned_start + size
-            })
-            .expect("Not enough free memory to satisfy the allocation request");
-
-        let start = free_entry.start.align_up(align);
-        block_start = free_entry.start;
-        block_end = start + size;
-
-        free_entry.start = block_end;
-        arch::page::translate(start)
-            .expect("Failed to translate boot physical memory address to kernel memory")
-            .as_mut_ptr::<u8>()
-    };
-
-    // Find a used memory region that is adjacent to the free region to not lose
-    // track of it in the memory map.
-    let used_entry = mmap
-        .regions
-        .iter_mut()
-        .filter(|entry| entry.kind == arch::mem::MemoryKind::Kernel)
-        .find(|entry| entry.end == block_start);
-
-    // If there is no such region, we add a new entry to the memory map to
-    // represent the allocated block as a used region, otherwise we just
-    // extend the existing region to cover the allocated block.
-    if let Some(entry) = used_entry {
-        entry.end = block_end;
-    } else {
-        mmap.regions.push(arch::mem::Region {
-            start: block_start,
-            end: block_end,
-            kind: arch::mem::MemoryKind::Kernel,
-        });
-    }
-
-    allocated
+    arch::page::translate(start)
+        .expect("Failed to translate boot physical memory address to kernel memory")
+        .as_mut_ptr::<u8>()
 }
 
 /// Allocate a block of memory from the boot allocator and zero it out. This is
@@ -199,25 +153,6 @@ pub fn reclaim_memory() -> arch::mem::MemoryMap {
         .lock()
         .take()
         .expect("Boot memory map not initialized or already reclaimed");
-
-    // Reduce the free memory regions to page-aligned blocks to ensure that
-    // partially used pages are not accidentally flagged as free memory, which
-    // could lead to memory corruption if the kernel tries to allocate from
-    // those regions later on.
-    memmap
-        .regions
-        .iter_mut()
-        .filter(|entry| entry.kind == arch::mem::MemoryKind::Free)
-        .for_each(|entry| {
-            entry.start = entry.start.align_up(PAGE_SIZE);
-            entry.end = entry.end.align_down(PAGE_SIZE);
-        });
-
-    // A free region that does not contain a whole page ends up with its start
-    // after its end: it contains no usable memory and is removed.
-    memmap
-        .regions
-        .retain(|entry| entry.kind != arch::mem::MemoryKind::Free || entry.start < entry.end);
-
+    memmap.trim_free_regions();
     memmap
 }

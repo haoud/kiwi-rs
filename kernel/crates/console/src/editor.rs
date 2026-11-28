@@ -233,3 +233,189 @@ impl LineEditor {
         self.cursor = self.chars.len();
     }
 }
+
+/// Tests of the command history and the line editor.
+///
+/// Expected behaviors: like the history of a shell, blank lines and repeated
+/// commands are not recorded and at most `capacity` lines are kept; the line
+/// editor inserts and deletes at the cursor, never exceeds its maximum length,
+/// and browsing the history up then down restores the line being typed.
+#[cfg(test)]
+mod tests {
+    use super::{History, LineEditor};
+
+    fn history(lines: &[&str], capacity: usize) -> History {
+        let mut history = History::new(capacity);
+        for line in lines {
+            history.push(line);
+        }
+        history
+    }
+
+    fn entries(history: &History) -> Vec<&str> {
+        history.iter().collect()
+    }
+
+    fn editor(text: &str) -> LineEditor {
+        let mut editor = LineEditor::new(16);
+        editor.insert_str(text);
+        editor
+    }
+
+    #[test]
+    fn history_keeps_lines_in_order() {
+        let history = history(&["a", "b", "c"], 10);
+        assert_eq!(entries(&history), ["a", "b", "c"]);
+        assert_eq!(history.len(), 3);
+        assert_eq!(history.get(0), Some("a"));
+        assert_eq!(history.get(3), None);
+    }
+
+    #[test]
+    fn history_ignores_blank_lines_and_trims_lines() {
+        let history = history(&["", "   ", "  ls  ", "\t"], 10);
+        assert_eq!(entries(&history), ["ls"]);
+    }
+
+    #[test]
+    fn history_ignores_consecutive_duplicates_only() {
+        let history = history(&["ls", "ls", " ls", "cd", "ls"], 10);
+        assert_eq!(entries(&history), ["ls", "cd", "ls"]);
+    }
+
+    #[test]
+    fn history_forgets_the_oldest_lines() {
+        let history = history(&["1", "2", "3", "4"], 2);
+        assert_eq!(entries(&history), ["3", "4"]);
+    }
+
+    #[test]
+    fn history_never_exceeds_its_capacity() {
+        for capacity in 0..4 {
+            let history = history(&["1", "2", "3", "4", "5"], capacity);
+            assert!(
+                history.len() <= capacity,
+                "{} lines kept with a capacity of {capacity}",
+                history.len()
+            );
+        }
+    }
+
+    #[test]
+    fn clearing_the_history() {
+        let mut history = history(&["a"], 10);
+        history.clear();
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn characters_are_inserted_at_the_cursor() {
+        let mut editor = editor("ac");
+        assert_eq!(editor.cursor(), 2);
+        assert!(editor.at_end());
+        editor.left();
+        assert!(editor.insert('b'));
+        assert_eq!(editor.text(), "abc");
+        assert_eq!(editor.cursor(), 2);
+        editor.home();
+        editor.insert_str(">>");
+        assert_eq!(editor.text(), ">>abc");
+    }
+
+    #[test]
+    fn line_never_exceeds_the_maximum_length() {
+        let mut editor = LineEditor::new(3);
+        editor.insert_str("abcdef");
+        assert_eq!(editor.text(), "abc");
+        assert!(!editor.insert('x'));
+        assert_eq!(editor.chars().len(), 3);
+    }
+
+    #[test]
+    fn backspace_and_delete() {
+        let mut editor = editor("abcd");
+        editor.backspace();
+        assert_eq!(editor.text(), "abc");
+        editor.home();
+        editor.backspace();
+        assert_eq!(
+            editor.text(),
+            "abc",
+            "Backspace at the beginning removed a character"
+        );
+        editor.delete();
+        assert_eq!(editor.text(), "bc");
+        editor.end();
+        editor.delete();
+        assert_eq!(editor.text(), "bc", "Delete at the end removed a character");
+    }
+
+    #[test]
+    fn cursor_stays_inside_the_line() {
+        let mut editor = editor("ab");
+        editor.right();
+        assert_eq!(editor.cursor(), 2);
+        editor.left();
+        editor.left();
+        editor.left();
+        assert_eq!(editor.cursor(), 0);
+        editor.end();
+        assert_eq!(editor.cursor(), 2);
+    }
+
+    #[test]
+    fn unicode_characters_are_single_positions() {
+        let mut editor = editor("é€✓");
+        assert_eq!(editor.cursor(), 3);
+        editor.backspace();
+        assert_eq!(editor.text(), "é€");
+    }
+
+    #[test]
+    fn take_returns_the_line_and_clears_the_editor() {
+        let mut editor = editor("ls -l");
+        assert_eq!(editor.take(), "ls -l");
+        assert_eq!(editor.text(), "");
+        assert_eq!(editor.cursor(), 0);
+    }
+
+    #[test]
+    fn browsing_the_history() {
+        let history = history(&["first", "second"], 10);
+        let mut editor = editor("draft");
+        editor.history_previous(&history);
+        assert_eq!(editor.text(), "second");
+        assert!(editor.at_end());
+        editor.history_previous(&history);
+        assert_eq!(editor.text(), "first");
+        editor.history_previous(&history);
+        assert_eq!(editor.text(), "first", "Went past the oldest line");
+        editor.history_next(&history);
+        assert_eq!(editor.text(), "second");
+        editor.history_next(&history);
+        assert_eq!(
+            editor.text(),
+            "draft",
+            "The line being typed was not restored"
+        );
+        editor.history_next(&history);
+        assert_eq!(editor.text(), "draft");
+    }
+
+    #[test]
+    fn browsing_an_empty_history_keeps_the_line() {
+        let history = History::new(10);
+        let mut editor = editor("draft");
+        editor.history_previous(&history);
+        editor.history_next(&history);
+        assert_eq!(editor.text(), "draft");
+    }
+
+    #[test]
+    fn history_lines_are_truncated_to_the_maximum_length() {
+        let history = history(&["a very long command line"], 10);
+        let mut editor = LineEditor::new(6);
+        editor.history_previous(&history);
+        assert_eq!(editor.text(), "a very");
+    }
+}

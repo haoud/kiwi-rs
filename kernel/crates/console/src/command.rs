@@ -145,3 +145,126 @@ pub fn split(line: &str) -> Vec<&str> {
 pub fn parse<T: core::str::FromStr>(argument: &str) -> Result<T, Error> {
     argument.parse().map_err(|_| Error::Usage)
 }
+
+/// Tests of the splitting of command lines and of the registry of the
+/// commands.
+///
+/// Expected behaviors: words are separated by whitespace, double quotes group
+/// words (and are removed), an unterminated quote extends to the end of the
+/// line; command names are case-insensitive (as in MS-DOS), registering a
+/// name twice replaces the command, and the commands are listed by name.
+#[cfg(test)]
+mod tests {
+    use super::{Command, Context, Error, Registry};
+    use crate::command;
+
+    // The signature is imposed by `Handler`.
+    #[allow(clippy::unnecessary_wraps)]
+    fn handler(_: &mut Context<'_>, _: &[&str]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn other_handler(_: &mut Context<'_>, _: &[&str]) -> Result<(), Error> {
+        Err(Error::Usage)
+    }
+
+    fn command(name: &'static str) -> Command {
+        Command {
+            name,
+            summary: "",
+            usage: "",
+            handler,
+        }
+    }
+
+    fn names(commands: impl Iterator<Item = &'static str>) -> Vec<&'static str> {
+        commands.collect()
+    }
+
+    #[test]
+    fn split_on_whitespace() {
+        assert_eq!(command::split("ls -l  /tmp"), ["ls", "-l", "/tmp"]);
+        assert_eq!(command::split("  \t padded \t "), ["padded"]);
+        assert_eq!(command::split("a\tb\nc"), ["a", "b", "c"]);
+        assert!(command::split("").is_empty());
+        assert!(command::split("   ").is_empty());
+    }
+
+    #[test]
+    fn quotes_group_words() {
+        assert_eq!(
+            command::split(r#"echo "hello world" !"#),
+            ["echo", "hello world", "!"]
+        );
+        assert_eq!(command::split(r#""""#), [""]);
+        assert_eq!(
+            command::split(r#"echo "unterminated quote"#),
+            ["echo", "unterminated quote"]
+        );
+    }
+
+    #[test]
+    fn integer_arguments() {
+        assert_eq!(command::parse::<u32>("42"), Ok(42));
+        assert_eq!(command::parse::<i8>("-5"), Ok(-5));
+        assert_eq!(command::parse::<u8>("256"), Err(Error::Usage));
+        assert_eq!(command::parse::<u32>("abc"), Err(Error::Usage));
+        assert_eq!(command::parse::<u32>(""), Err(Error::Usage));
+    }
+
+    #[test]
+    fn commands_are_found_ignoring_the_case() {
+        let mut registry = Registry::new();
+        registry.register(command("help"));
+        registry.register(command("Mem"));
+        assert_eq!(registry.find("HELP").map(|c| c.name), Some("help"));
+        assert_eq!(registry.find("mem").map(|c| c.name), Some("Mem"));
+        assert!(registry.find("missing").is_none());
+        assert!(registry.find("").is_none());
+    }
+
+    #[test]
+    fn registering_a_name_twice_replaces_the_command() {
+        let mut registry = Registry::new();
+        registry.register(command("clear"));
+        registry.register(Command {
+            name: "CLEAR",
+            summary: "new",
+            usage: "",
+            handler: other_handler,
+        });
+        assert_eq!(registry.iter().count(), 1);
+        assert_eq!(registry.find("clear").unwrap().summary, "new");
+    }
+
+    #[test]
+    fn commands_are_listed_by_name() {
+        let mut registry = Registry::new();
+        for name in ["mem", "Clear", "help", "cpu", "about"] {
+            registry.register(command(name));
+        }
+        assert_eq!(
+            names(registry.iter().map(|c| c.name)),
+            ["about", "Clear", "cpu", "help", "mem"]
+        );
+    }
+
+    #[test]
+    fn commands_starting_with_a_prefix() {
+        let mut registry = Registry::new();
+        for name in ["help", "history", "heap", "mem"] {
+            registry.register(command(name));
+        }
+        assert_eq!(
+            names(registry.starting_with("h").map(|c| c.name)),
+            ["heap", "help", "history"]
+        );
+        assert_eq!(
+            names(registry.starting_with("HE").map(|c| c.name)),
+            ["heap", "help"]
+        );
+        assert_eq!(names(registry.starting_with("").map(|c| c.name)).len(), 4);
+        assert!(registry.starting_with("historyx").next().is_none());
+        assert!(registry.starting_with("é").next().is_none());
+    }
+}
