@@ -169,8 +169,70 @@ pub unsafe extern "C" fn trap_handler(frame: &mut InterruptFrame) {
             driver::keyboard::ps2::handle_irq();
             x86_64::apic::local::signal_eoi();
         }
+        vector if usize::from(vector) < EXCEPTIONS.len() => {
+            exception(vector, frame);
+        }
         _ => {
             log::warn!("Unknown interrupt: {}", vector);
         }
+    }
+}
+
+/// The names of the exceptions of the CPU, indexed by their vector (Intel SDM
+/// vol. 3A, table 6-1). The vectors without a name are reserved.
+const EXCEPTIONS: [&str; 32] = [
+    "Divide error (#DE)",
+    "Debug (#DB)",
+    "Non-maskable interrupt (NMI)",
+    "Breakpoint (#BP)",
+    "Overflow (#OF)",
+    "Bound range exceeded (#BR)",
+    "Invalid opcode (#UD)",
+    "Device not available (#NM)",
+    "Double fault (#DF)",
+    "Coprocessor segment overrun",
+    "Invalid TSS (#TS)",
+    "Segment not present (#NP)",
+    "Stack-segment fault (#SS)",
+    "General protection (#GP)",
+    "Page fault (#PF)",
+    "Reserved",
+    "x87 floating-point error (#MF)",
+    "Alignment check (#AC)",
+    "Machine check (#MC)",
+    "SIMD floating-point exception (#XM)",
+    "Virtualization exception (#VE)",
+    "Control protection exception (#CP)",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Hypervisor injection exception (#HV)",
+    "VMM communication exception (#VC)",
+    "Security exception (#SX)",
+    "Reserved",
+];
+
+/// Handles an exception of the CPU. The kernel cannot recover from any of them
+/// yet: since most exceptions are faults, returning from the handler would
+/// execute the faulting instruction again, forever. The kernel panics instead,
+/// with the information needed to find the cause of the exception.
+fn exception(vector: u8, frame: &InterruptFrame) -> ! {
+    let name = EXCEPTIONS[usize::from(vector)];
+    if vector == 14 {
+        panic!(
+            "{name} at {:#x} accessing {:?} (error code {:#x}, rsp {:#x})",
+            frame.rip.0,
+            x86_64::cpu::cr2::read(),
+            frame.error,
+            frame.rsp.0
+        )
+    } else {
+        panic!(
+            "{name} at {:#x} (error code {:#x}, rsp {:#x})",
+            frame.rip.0, frame.error, frame.rsp.0
+        )
     }
 }
