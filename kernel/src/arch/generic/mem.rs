@@ -186,6 +186,7 @@ impl MemoryKind {
 /// with well-formed regions (`start <= end`).
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::vec::Vec;
 
     use super::{MemoryKind, MemoryMap, Region};
@@ -199,14 +200,14 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn region_length_is_end_minus_start() {
         assert_eq!(region(0x1000, 0x3000, MemoryKind::Free).len(), 0x2000);
         assert!(!region(0x1000, 0x3000, MemoryKind::Free).is_empty());
         assert!(region(0x1000, 0x1000, MemoryKind::Free).is_empty());
     }
 
-    #[test_case]
+    #[ktest]
     fn memory_kinds() {
         use MemoryKind::*;
         let kinds = [Free, Kernel, Reserved, Poisoned];
@@ -222,7 +223,7 @@ mod tests {
         assert!(!Reserved.is_regular() && !Poisoned.is_regular());
     }
 
-    #[test_case]
+    #[ktest]
     fn empty_memory_map() {
         let map = MemoryMap::empty();
         assert!(map.regions.is_empty());
@@ -263,7 +264,7 @@ mod tests {
             .filter(|region| region.kind == MemoryKind::Free)
     }
 
-    #[test_case]
+    #[ktest]
     fn allocations_come_from_free_memory_and_are_aligned() {
         let original = memory_map();
         let mut map = original.clone();
@@ -278,7 +279,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn allocations_do_not_overlap() {
         let mut map = memory_map();
         let ranges: Vec<_> = (1..50)
@@ -294,7 +295,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn large_allocation_uses_a_large_enough_region() {
         let mut map = memory_map();
         // Larger than the first free region (0x9E000 bytes).
@@ -302,13 +303,13 @@ mod tests {
         assert!(range.start >= 0x20_0000 && range.end <= 0x80_0000);
     }
 
-    #[test_case]
+    #[ktest]
     fn allocation_larger_than_the_free_memory_fails() {
         let mut map = memory_map();
         assert!(map.allocate(0x100_0000, 8).is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn allocated_memory_is_used_by_the_kernel() {
         let mut map = memory_map();
         let ranges: Vec<_> = [(10, 8), (PAGE_SIZE + 1, PAGE_SIZE), (64, 64)]
@@ -332,7 +333,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn trimmed_free_regions_are_well_formed_whole_pages() {
         let mut map = memory_map();
         let _ = allocate(&mut map, 123, 8);

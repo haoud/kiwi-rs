@@ -14,74 +14,26 @@
 //! skip the tests already run. Every test is therefore run, and reported, even
 //! after a failure.
 //!
-//! A test is a function annotated with `#[test_case]`, which panics when it
-//! fails. A test that must panic is declared with [`should_panic!`].
+//! A test is a function annotated with `#[ktest]`, which panics when it
+//! fails, or with `#[ktest(should_panic)]` if it passes only if it panics.
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+pub use macros::ktest;
 
 pub mod qemu;
 pub mod wait;
 
-/// A test that can be run by the [`runner`].
-pub trait Testable: Sync {
-    /// Returns the name of the test.
-    fn name(&self) -> &'static str;
-
-    /// Runs the test.
-    fn run(&self);
-
-    /// Returns true if the test passes only if it panics.
-    fn should_panic(&self) -> bool {
-        false
-    }
-}
-
-impl<T: Fn() + Sync> Testable for T {
-    fn name(&self) -> &'static str {
-        core::any::type_name::<T>()
-    }
-
-    fn run(&self) {
-        self();
-    }
-}
-
-/// A test that passes only if it panics. See [`should_panic!`].
-pub struct ShouldPanic {
+/// A test, registered by the `#[ktest]` attribute.
+#[derive(Debug, Clone, Copy)]
+pub struct Test {
+    /// The name of the test, with the path of its module.
     pub name: &'static str,
+
+    /// The function running the test, which panics if the test fails.
     pub function: fn(),
-}
 
-impl Testable for ShouldPanic {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn run(&self) {
-        (self.function)();
-    }
-
-    fn should_panic(&self) -> bool {
-        true
-    }
-}
-
-/// Declares a test that passes only if its body panics.
-///
-/// ```ignore
-/// kernel::should_panic!(zero_order_has_no_previous_order, {
-///     let _ = Order::new(0).prev();
-/// });
-/// ```
-#[macro_export]
-macro_rules! should_panic {
-    ($name:ident, $body:block) => {
-        #[test_case]
-        #[allow(non_upper_case_globals)]
-        static $name: $crate::test::ShouldPanic = $crate::test::ShouldPanic {
-            name: concat!(module_path!(), "::", stringify!($name)),
-            function: || $body,
-        };
-    };
+    /// Whether the test passes only if its function panics.
+    pub should_panic: bool,
 }
 
 /// Defines the entry point and the panic handler of an integration test
@@ -137,26 +89,26 @@ pub fn start(test_main: fn()) -> ! {
 /// Runs the tests, starting at the index given on the command line of the
 /// kernel by the runner (`ktest.skip=<index>`), and stops QEMU once they all
 /// have passed.
-pub fn runner(tests: &[&dyn Testable]) {
+pub fn runner(tests: &[&Test]) {
     let skip = qemu::first_test();
     if skip == 0 {
         log::info!("ktest: running {} tests", tests.len());
     }
     for (index, test) in tests.iter().enumerate().skip(skip) {
-        *CURRENT_NAME.lock() = test.name();
-        SHOULD_PANIC.store(test.should_panic(), Ordering::SeqCst);
+        *CURRENT_NAME.lock() = test.name;
+        SHOULD_PANIC.store(test.should_panic, Ordering::SeqCst);
         CURRENT.store(index, Ordering::SeqCst);
-        log::info!("ktest: test {index} {} ...", test.name());
-        test.run();
-        if test.should_panic() {
+        log::info!("ktest: test {index} {} ...", test.name);
+        (test.function)();
+        if test.should_panic {
             log::error!(
                 "ktest: test {index} {} ... FAILED: did not panic",
-                test.name()
+                test.name
             );
             log::error!("ktest: failed={index}");
             qemu::exit(qemu::ExitCode::Failure);
         }
-        log::info!("ktest: test {index} {} ... ok", test.name());
+        log::info!("ktest: test {index} {} ... ok", test.name);
     }
     CURRENT.store(usize::MAX, Ordering::SeqCst);
     log::info!("ktest: done ({} tests)", tests.len());

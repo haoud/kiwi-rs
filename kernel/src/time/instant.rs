@@ -92,9 +92,10 @@ impl SubAssign<Duration> for Instant {
 #[cfg(test)]
 mod tests {
     use super::Instant;
+    use crate::test::ktest;
     use crate::time::{duration::Duration, jiffies};
 
-    #[test_case]
+    #[ktest]
     fn now_follows_the_tick_counter() {
         let (ticks, now) = (jiffies::jiffies(), Instant::now());
         let (later_ticks, later) = (jiffies::jiffies(), Instant::now());
@@ -105,7 +106,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn clock_is_monotonic() {
         let mut previous = Instant::now();
         for _ in 0..100_000 {
@@ -115,7 +116,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn instant_arithmetic() {
         let start = Instant::now();
         let later = start + Duration::from_millis(30);
@@ -130,7 +131,7 @@ mod tests {
         assert_eq!(moving, start);
     }
 
-    #[test_case]
+    #[ktest]
     fn duration_since_an_earlier_instant() {
         let start = Instant::now();
         let later = start + Duration::from_secs(1);
@@ -138,7 +139,7 @@ mod tests {
         assert_eq!(start.duration_since(start), Duration::ZERO);
     }
 
-    #[test_case]
+    #[ktest]
     fn duration_since_a_later_instant_saturates_to_zero() {
         let start = Instant::now();
         assert_eq!(
@@ -147,7 +148,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn elapsed_time_grows() {
         let start = Instant::now();
         crate::test::wait::for_duration(Duration::from_millis(20));

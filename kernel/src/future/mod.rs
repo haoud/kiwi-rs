@@ -69,6 +69,7 @@ pub async fn yield_once() {
 /// - a task can be woken up from any thread.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{collections::BTreeSet, sync::Arc, task::Wake, vec::Vec};
     use core::{
         future::Future,
@@ -140,7 +141,7 @@ mod tests {
         let _ = executor.run();
     }
 
-    #[test_case]
+    #[ktest]
     fn spawned_task_is_polled_by_the_next_run() {
         let executor = Arc::new(LocalExecutor::new());
         assert!(!executor.has_ready_tasks());
@@ -152,7 +153,7 @@ mod tests {
         assert!(!executor.has_ready_tasks());
     }
 
-    #[test_case]
+    #[ktest]
     fn pending_task_is_not_polled_until_woken_up() {
         let executor = Arc::new(LocalExecutor::new());
         let probe = spawn_probe(&executor);
@@ -171,7 +172,7 @@ mod tests {
         assert_eq!(probe.polls(), 2);
     }
 
-    #[test_case]
+    #[ktest]
     fn multiple_wake_ups_before_a_poll_poll_the_task_once() {
         let executor = Arc::new(LocalExecutor::new());
         let probe = spawn_probe(&executor);
@@ -189,7 +190,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn completed_task_is_dropped_and_never_polled_again() {
         let executor = Arc::new(LocalExecutor::new());
         let probe = spawn_probe(&executor);
@@ -207,7 +208,7 @@ mod tests {
         assert_eq!(probe.polls(), 1);
     }
 
-    #[test_case]
+    #[ktest]
     fn task_woken_up_during_a_run_is_polled_by_the_next_run() {
         let executor = Arc::new(LocalExecutor::new());
         let polls = Arc::new(AtomicUsize::new(0));
@@ -231,7 +232,7 @@ mod tests {
         assert_eq!(polls.load(Ordering::SeqCst), 2);
     }
 
-    #[test_case]
+    #[ktest]
     fn task_spawned_by_a_task_runs_at_the_next_run() {
         let executor = Arc::new(LocalExecutor::new());
         let child = Arc::new(ProbeState::default());
@@ -247,7 +248,7 @@ mod tests {
         assert_eq!(child.polls(), 1);
     }
 
-    #[test_case]
+    #[ktest]
     fn every_ready_task_is_polled_by_a_run() {
         let executor = Arc::new(LocalExecutor::new());
         let probes: Vec<_> = (0..50).map(|_| spawn_probe(&executor)).collect();
@@ -255,7 +256,7 @@ mod tests {
         assert!(probes.iter().all(|p| p.polls() == 1));
     }
 
-    #[test_case]
+    #[ktest]
     fn task_can_be_woken_up_from_another_thread() {
         let executor = Arc::new(LocalExecutor::new());
         let probe = spawn_probe(&executor);
@@ -275,7 +276,7 @@ mod tests {
         assert_eq!(probe.polls(), 2);
     }
 
-    #[test_case]
+    #[ktest]
     fn async_blocks_run_to_completion() {
         let executor = Arc::new(LocalExecutor::new());
         let done = Arc::new(AtomicUsize::new(0));
@@ -294,7 +295,7 @@ mod tests {
         assert!(!executor.has_ready_tasks());
     }
 
-    #[test_case]
+    #[ktest]
     fn yield_future_is_pending_once_and_wakes_its_task() {
         struct Count(AtomicUsize);
         impl Wake for Count {
@@ -315,7 +316,7 @@ mod tests {
         assert!(Pin::new(&mut future).poll(&mut context).is_ready());
     }
 
-    #[test_case]
+    #[ktest]
     fn task_identifiers_are_unique() {
         let ids: BTreeSet<usize> = (0..1000)
             .map(|_| usize::from(Identifier::generate()))

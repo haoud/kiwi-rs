@@ -24,14 +24,16 @@ use kernel::{
     time::{duration::Duration, timer},
 };
 
+use kernel::test::ktest;
+
 kernel::test_harness!();
 
-#[test_case]
+#[ktest]
 fn application_processors_are_ready() {
     assert!(smp::ap_ready(), "The APs are not ready after the boot");
 }
 
-#[test_case]
+#[ktest]
 fn cpu_count_is_within_the_supported_range() {
     let count = smp::cpu_count();
     assert!(count >= 1, "No processor is available");
@@ -41,7 +43,7 @@ fn cpu_count_is_within_the_supported_range() {
     );
 }
 
-#[test_case]
+#[ktest]
 fn cpu_identifier_is_consistent() {
     // While interrupts are disabled, the thread cannot migrate: the identifier
     // of the processor cannot change.
@@ -52,12 +54,12 @@ fn cpu_identifier_is_consistent() {
     });
 }
 
-#[test_case]
+#[ktest]
 fn interrupts_are_enabled_in_kernel_threads() {
     assert_eq!(irq::enabled(), State::Enabled);
 }
 
-#[test_case]
+#[ktest]
 fn irq_guard_disables_and_restores_interrupts() {
     {
         let _outer = irq::IrqGuard::new();
@@ -84,7 +86,7 @@ fn local_misalignment() -> usize {
     core::hint::black_box(&raw const local).addr() % 16
 }
 
-#[test_case]
+#[ktest]
 fn thread_stack_is_aligned() {
     assert_eq!(
         local_misalignment(),
@@ -93,7 +95,7 @@ fn thread_stack_is_aligned() {
     );
 }
 
-#[test_case]
+#[ktest]
 fn interrupt_handler_stack_is_aligned() {
     // A timer callback runs in the timer interrupt handler.
     static MISALIGNMENT: AtomicUsize = AtomicUsize::new(usize::MAX);

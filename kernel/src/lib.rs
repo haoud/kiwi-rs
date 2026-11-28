@@ -12,6 +12,11 @@
 
 extern crate alloc;
 
+// The unit tests refer to the kernel as `::kernel`, like the integration tests
+// (see the `#[ktest]` attribute).
+#[cfg(test)]
+extern crate self as kernel;
+
 use macros::init;
 
 pub mod arch;

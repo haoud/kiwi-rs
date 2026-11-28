@@ -222,6 +222,7 @@ impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
 /// `spin_unlock_irqrestore` in Linux.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{format, sync::Arc, vec};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -236,7 +237,7 @@ mod tests {
         time::duration::Duration,
     };
 
-    #[test_case]
+    #[ktest]
     fn guard_gives_access_to_the_data() {
         let lock = Spinlock::new(41);
         *lock.lock() += 1;
@@ -246,7 +247,7 @@ mod tests {
         assert_eq!(guard.copy(), 7);
     }
 
-    #[test_case]
+    #[ktest]
     fn lock_is_exclusive_until_the_guard_is_dropped() {
         let lock = Spinlock::new(());
         assert!(!lock.is_locked());
@@ -261,7 +262,7 @@ mod tests {
         assert!(lock.try_lock().is_some());
     }
 
-    #[test_case]
+    #[ktest]
     fn try_lock_succeeds_on_a_free_lock() {
         let lock = Spinlock::new(0);
         for _ in 0..10_000 {
@@ -272,7 +273,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn with_lock_returns_the_result_of_the_closure() {
         let lock = Spinlock::new(vec![1, 2, 3]);
         let sum: i32 = lock.with_lock(|v| {
@@ -283,7 +284,7 @@ mod tests {
         assert!(!lock.is_locked());
     }
 
-    #[test_case]
+    #[ktest]
     fn lock_disables_and_restores_enabled_interrupts() {
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
@@ -302,7 +303,7 @@ mod tests {
         assert_eq!(irq::enabled(), State::Enabled);
     }
 
-    #[test_case]
+    #[ktest]
     fn lock_keeps_disabled_interrupts_disabled() {
         irq::disable();
         let lock = Spinlock::new(());
@@ -313,7 +314,7 @@ mod tests {
         assert_eq!(state, State::Disabled, "The lock enabled the interrupts");
     }
 
-    #[test_case]
+    #[ktest]
     fn nested_locks_restore_interrupts_only_at_the_end() {
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
@@ -326,7 +327,7 @@ mod tests {
         assert_eq!(irq::enabled(), State::Enabled);
     }
 
-    #[test_case]
+    #[ktest]
     fn failed_try_lock_restores_interrupts() {
         let lock = Spinlock::new(());
         let guard = lock.lock();
@@ -339,7 +340,7 @@ mod tests {
         drop(guard);
     }
 
-    #[test_case]
+    #[ktest]
     fn force_unlock_releases_the_lock() {
         let lock = Spinlock::new(());
         core::mem::forget(lock.lock());
@@ -354,7 +355,7 @@ mod tests {
         assert!(lock.try_lock().is_some());
     }
 
-    #[test_case]
+    #[ktest]
     fn debug_shows_the_data_or_the_lock_state() {
         let lock = Spinlock::new(5);
         assert_eq!(format!("{lock:?}"), "Spinlock { data: 5 }");
@@ -362,13 +363,13 @@ mod tests {
         assert_eq!(format!("{lock:?}"), "Spinlock { <locked> }");
     }
 
-    #[test_case]
+    #[ktest]
     fn default_lock_contains_the_default_value() {
         let lock: Spinlock<u32> = Spinlock::default();
         assert_eq!(*lock.lock(), 0);
     }
 
-    #[test_case]
+    #[ktest]
     fn lock_provides_mutual_exclusion_between_processors() {
         const INCREMENTS: usize = 20_000;
         let threads = 2 * smp::cpu_count();

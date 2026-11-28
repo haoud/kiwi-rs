@@ -100,12 +100,13 @@ pub fn statistics() -> HeapStatistics {
 /// null pointer.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::vec::Vec;
     use core::alloc::Layout;
 
     use crate::arch::addr::PAGE_SIZE;
 
-    #[test_case]
+    #[ktest]
     fn heap_allocations_are_usable() {
         let before = super::statistics();
         {
@@ -123,7 +124,7 @@ mod tests {
         assert_eq!(super::statistics().used, before.used, "Heap memory leaked");
     }
 
-    #[test_case]
+    #[ktest]
     fn heap_allocations_honour_the_alignment() {
         for align in [1, 8, 16, 64, 256, PAGE_SIZE] {
             let layout = Layout::from_size_align(24, align).unwrap();
@@ -140,7 +141,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn heap_reports_exhaustion_with_a_null_pointer() {
         let size = super::statistics().size * 2;
         let layout = Layout::from_size_align(size, 8).unwrap();

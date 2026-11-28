@@ -126,6 +126,7 @@ pub async fn next_event() -> KeyEvent {
 /// an event when an event is pushed. No key is pressed during the tests.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{sync::Arc, task::Wake, vec::Vec};
     use core::{
         sync::atomic::{AtomicUsize, Ordering},
@@ -168,7 +169,7 @@ mod tests {
         KeyEvent::new(CODES[index % CODES.len()], state)
     }
 
-    #[test_case]
+    #[ktest]
     fn events_are_received_in_order() {
         drain();
         for i in 0..10 {
@@ -180,7 +181,7 @@ mod tests {
         assert_eq!(try_pop(), None);
     }
 
-    #[test_case]
+    #[ktest]
     fn full_queue_drops_the_new_events() {
         drain();
         // Find the capacity of the queue: push events until one is dropped.
@@ -203,7 +204,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn pushing_an_event_wakes_up_the_waiting_task() {
         drain();
         let waker = Arc::new(CountingWaker(AtomicUsize::new(0)));

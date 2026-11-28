@@ -11,17 +11,21 @@
 // The tests panic when they fail: there is nothing to document.
 #![allow(clippy::missing_panics_doc)]
 
+use kernel::test::ktest;
+
 kernel::test_harness!();
 
-kernel::should_panic!(invalid_opcode_panics, {
+#[ktest(should_panic)]
+fn invalid_opcode_panics() {
     // SAFETY: The instruction only raises an exception.
     unsafe { core::arch::asm!("ud2") };
-});
+}
 
-kernel::should_panic!(access_to_an_unmapped_address_panics, {
+#[ktest(should_panic)]
+fn access_to_an_unmapped_address_panics() {
     // A canonical kernel address beyond the direct mapping of the physical
     // memory and below the kernel image, which is not mapped.
     let address = 0xFFFF_C000_0000_0000usize as *const u64;
     // SAFETY: The read raises a page fault, which is what is tested.
     let _ = unsafe { address.read_volatile() };
-});
+}

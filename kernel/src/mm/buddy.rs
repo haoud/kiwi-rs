@@ -681,6 +681,7 @@ fn get_free_list(order: Order) -> &'static Spinlock<FreeList> {
 /// MiB of memory), and the free memory is checked with the page metadata.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{boxed::Box, vec::Vec};
     use core::{iter::Step, ptr::NonNull};
 
@@ -702,7 +703,7 @@ mod tests {
         order
     }
 
-    #[test_case]
+    #[ktest]
     fn block_of_order_n_contains_2_power_n_pages() {
         for n in 0..=u8::from(Order::MAX) {
             let order = Order::new(n);
@@ -711,7 +712,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn nearest_order_is_the_ceiling_of_the_logarithm() {
         for pages in 0..5000 {
             assert_eq!(
@@ -723,7 +724,7 @@ mod tests {
         assert_eq!(Order::nearest_order(Count(usize::MAX)), 64);
     }
 
-    #[test_case]
+    #[ktest]
     fn nearest_order_within_the_supported_range() {
         let largest = Order::MAX.pages().0;
         assert_eq!(Order::try_nearest(Count(largest)), Some(Order::MAX));
@@ -731,11 +732,12 @@ mod tests {
         assert_eq!(Order::nearest(Count(3)), Order::new(2));
     }
 
-    crate::should_panic!(nearest_order_above_the_maximum_panics, {
+    #[ktest(should_panic)]
+    fn nearest_order_above_the_maximum_panics() {
         let _ = Order::nearest(Count(Order::MAX.pages().0 + 1));
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn orders_are_bounded() {
         assert_eq!(Order::try_new(u8::from(Order::MAX)), Some(Order::MAX));
         assert_eq!(Order::try_new(u8::from(Order::MAX) + 1), None);
@@ -744,26 +746,29 @@ mod tests {
         assert!(!Order::new(0).is_last());
     }
 
-    crate::should_panic!(order_above_the_maximum_panics, {
+    #[ktest(should_panic)]
+    fn order_above_the_maximum_panics() {
         let _ = Order::new(u8::from(Order::MAX) + 1);
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn next_and_previous_orders() {
         assert_eq!(Order::new(3).next(), Order::new(4));
         assert_eq!(Order::new(3).prev(), Order::new(2));
         assert_eq!(Order::new(3).next().prev(), Order::new(3));
     }
 
-    crate::should_panic!(order_before_zero_panics, {
+    #[ktest(should_panic)]
+    fn order_before_zero_panics() {
         let _ = Order::new(0).prev();
-    });
+    }
 
-    crate::should_panic!(order_after_the_maximum_panics, {
+    #[ktest(should_panic)]
+    fn order_after_the_maximum_panics() {
         let _ = Order::MAX.next();
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn orders_can_be_iterated() {
         let orders: Vec<u8> = (Order::new(2)..Order::new(5)).map(u8::from).collect();
         assert_eq!(orders, [2, 3, 4]);
@@ -783,12 +788,12 @@ mod tests {
         core::iter::from_fn(|| list.pop()).collect()
     }
 
-    #[test_case]
+    #[ktest]
     fn empty_free_list() {
         assert!(FreeList::empty().pop().is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn free_list_is_last_in_first_out() {
         let mut list = FreeList::empty();
         let nodes = [node(0), node(0), node(0)];
@@ -798,7 +803,7 @@ mod tests {
         assert!(list.pop().is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn any_node_can_be_removed_from_a_free_list() {
         for removed in 0..4 {
             let mut list = FreeList::empty();
@@ -824,7 +829,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn removed_node_can_be_pushed_again() {
         let mut list = FreeList::empty();
         let (a, b) = (node(2), node(2));
@@ -848,7 +853,7 @@ mod tests {
         physical.as_usize()..physical.as_usize() + order.size()
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_blocks_are_aligned_on_their_size() {
         for order in 0..=8 {
             let order = Order::new(order);
@@ -864,7 +869,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_blocks_do_not_overlap() {
         let mut blocks = Vec::new();
         for i in 0..64 {
@@ -887,7 +892,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_allocation_is_accounted() {
         let order = Order::new(3);
         let before = metadata().statistics();
@@ -902,7 +907,7 @@ mod tests {
         assert_eq!(after.kernel, before.kernel);
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_free_gives_back_all_the_memory() {
         let before = free_pages();
 
@@ -928,7 +933,7 @@ mod tests {
         super::free(large.unwrap());
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_memory_is_usable_and_isolated() {
         let order = Order::new(1);
         let a = super::allocate(order, AllocationFlags::KERNEL).expect("Out of memory");
@@ -956,7 +961,7 @@ mod tests {
         super::free(b);
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_largest_order_can_be_allocated() {
         // The test machine has 128 MiB of memory, so at least one free block of
         // the largest order (16 MiB) must exist after the boot.
@@ -966,7 +971,7 @@ mod tests {
         super::free(physical);
     }
 
-    #[test_case]
+    #[ktest]
     fn buddy_exhaustion_returns_none_then_recovers() {
         let before = free_pages();
 

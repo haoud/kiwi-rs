@@ -184,6 +184,7 @@ impl Step for Frame {
 /// indexes. The index of a frame is its address divided by the page size.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{format, vec::Vec};
 
     use super::{Frame, Index};
@@ -193,7 +194,7 @@ mod tests {
         Physical::new(address)
     }
 
-    #[test_case]
+    #[ktest]
     fn frame_of_an_aligned_address() {
         let frame = Frame::new(physical(3 * PAGE_SIZE));
         assert_eq!(frame.physical(), physical(3 * PAGE_SIZE));
@@ -202,11 +203,12 @@ mod tests {
         assert_eq!(usize::from(frame), 3 * PAGE_SIZE);
     }
 
-    crate::should_panic!(frame_of_an_unaligned_address_panics, {
+    #[ktest(should_panic)]
+    fn frame_of_an_unaligned_address_panics() {
         let _ = Frame::new(physical(PAGE_SIZE + 1));
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn aligning_constructors() {
         let address = physical(2 * PAGE_SIZE + 10);
         assert_eq!(Frame::new_align_down(address).index().value(), 2);
@@ -215,7 +217,7 @@ mod tests {
         assert_eq!(Frame::new_align_up(aligned), Frame::new_align_down(aligned));
     }
 
-    #[test_case]
+    #[ktest]
     fn index_and_address_conversions() {
         let index = Index::new(7);
         assert_eq!(index.value(), 7);
@@ -225,7 +227,7 @@ mod tests {
         assert_eq!(Index::from(Frame::new(physical(7 * PAGE_SIZE))), index);
     }
 
-    #[test_case]
+    #[ktest]
     fn frames_can_be_iterated_as_a_range() {
         let start = Frame::new(physical(PAGE_SIZE));
         let end = Frame::new(physical(5 * PAGE_SIZE));
@@ -235,7 +237,7 @@ mod tests {
         assert_eq!((end..start).count(), 0);
     }
 
-    #[test_case]
+    #[ktest]
     fn stepping_out_of_the_physical_address_space_stops() {
         use core::iter::Step;
         let last = Frame::new_align_down(physical((1 << 52) - 1));
@@ -256,7 +258,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn frames_are_displayed_as_addresses() {
         let frame = Frame::new(physical(0x2000));
         assert_eq!(format!("{frame}"), "0x0000000000002000");
