@@ -82,7 +82,7 @@ static QUEUE: Spinlock<Queue> = Spinlock::new(Queue::new());
 /// an interrupt handler.
 pub fn push_event(event: KeyEvent) {
     let waker = {
-        let mut queue = QUEUE.lock_irq_safe();
+        let mut queue = QUEUE.lock();
         // The queue is full when nobody consumes the events (e.g. when the
         // kernel is built without the debug console): drop the event.
         if let Err(event) = queue.push(event) {
@@ -104,7 +104,7 @@ pub fn push_event(event: KeyEvent) {
 /// The queue only remembers one waker: the keyboard is meant to have a single
 /// consumer, which receives all the key events.
 pub fn poll_event(cx: &mut Context<'_>) -> Poll<KeyEvent> {
-    let mut queue = QUEUE.lock_irq_safe();
+    let mut queue = QUEUE.lock();
     if let Some(event) = queue.pop() {
         return Poll::Ready(event);
     }

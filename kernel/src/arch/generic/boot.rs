@@ -213,5 +213,11 @@ pub fn reclaim_memory() -> arch::mem::MemoryMap {
             entry.end = entry.end.align_down(PAGE_SIZE);
         });
 
+    // A free region that does not contain a whole page ends up with its start
+    // after its end: it contains no usable memory and is removed.
+    memmap
+        .regions
+        .retain(|entry| entry.kind != arch::mem::MemoryKind::Free || entry.start < entry.end);
+
     memmap
 }

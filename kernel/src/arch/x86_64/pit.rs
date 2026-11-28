@@ -1,6 +1,6 @@
 use crate::{
     arch::x86_64::io::{InlinePort, Poll, Port, ReadWrite, Timeout, Write},
-    library::lock::spin::{Spinlock, SpinlockGuardIrqSafe},
+    library::lock::spin::{Spinlock, SpinlockGuard},
 };
 
 /// The internal frequency of the PIT, in Hz. This is the frequency of the
@@ -54,7 +54,7 @@ pub enum OperatingMode {
 /// because the PIT is a shared resource and can only be configured for one
 /// sleep operation at a time.
 #[allow(unused)]
-pub struct SleepToken<'a>(SpinlockGuardIrqSafe<'a, ()>);
+pub struct SleepToken<'a>(SpinlockGuard<'a, ()>);
 
 /// A spinlock to protect the sleep functionality. This lock is used to ensure
 /// that only one core can perform a sleep operation at a time because the PIT
@@ -87,7 +87,7 @@ static CHANNEL2: Port<u8, ReadWrite> = Port::new(0x42);
 pub fn prepare_sleep(ms: usize) -> SleepToken<'static> {
     assert!(ms <= 50, "ms must be less than or equal to 50");
     assert!(ms > 0, "ms must be greater than 0");
-    let token = SleepToken(SLEEP_LOCK.lock_irq_safe());
+    let token = SleepToken(SLEEP_LOCK.lock());
     let counter = (ms * 1_000_000) / PIT_TICK_NS;
 
     // Disable the speaker output and the channel 2 gate to prepare for the

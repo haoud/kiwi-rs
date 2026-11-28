@@ -46,6 +46,10 @@ mod psf2 {
     /// The magic number at the start of a PSF2 font.
     pub const MAGIC: [u8; 4] = [0x72, 0xB5, 0x4A, 0x86];
 
+    /// The size of the header of a PSF2 font: the glyphs cannot start before
+    /// its end.
+    pub const HEADER_SIZE: usize = 32;
+
     /// Ends the list of characters of a glyph in the Unicode table.
     pub const SEPARATOR: u8 = 0xFF;
 
@@ -243,7 +247,7 @@ impl Font {
                     }
                 }
             }
-            font.others.sort_unstable_by_key(|&(ch, _)| ch);
+            font.sort_others();
         } else {
             font.map_identity();
         }
@@ -261,6 +265,9 @@ impl Font {
         };
         let to_usize = |value: u32| usize::try_from(value).map_err(|_| Error::InvalidHeader);
         let header_size = to_usize(field(2)?)?;
+        if header_size < psf2::HEADER_SIZE {
+            return Err(Error::InvalidHeader);
+        }
         let flags = psf2::Flags::from_bits_retain(field(3)?);
         let count = to_usize(field(4)?)?;
         let bytes_per_glyph = to_usize(field(5)?)?;
@@ -292,7 +299,7 @@ impl Font {
                 }
                 table = table.get(end + 1..).unwrap_or_default();
             }
-            font.others.sort_unstable_by_key(|&(ch, _)| ch);
+            font.sort_others();
         } else {
             font.map_identity();
         }
@@ -312,9 +319,13 @@ impl Font {
         if width == 0 || height == 0 || count == 0 || count > usize::from(u16::MAX / 2) {
             return Err(Error::InvalidHeader);
         }
-        let bytes_per_glyph = width.div_ceil(8) * height;
-        let end = offset
-            .checked_add(count * bytes_per_glyph)
+        let bytes_per_glyph = width
+            .div_ceil(8)
+            .checked_mul(height)
+            .ok_or(Error::InvalidHeader)?;
+        let end = count
+            .checked_mul(bytes_per_glyph)
+            .and_then(|size| size.checked_add(offset))
             .ok_or(Error::InvalidHeader)?;
         let glyphs = data.get(offset..end).ok_or(Error::Truncated)?;
 
@@ -328,6 +339,15 @@ impl Font {
             others: Vec::new(),
             synthetic: Vec::new(),
         })
+    }
+
+    /// Sorts the characters outside of Latin-1 so that they can be found with a
+    /// binary search. A character listed several times keeps its first glyph,
+    /// like the characters of Latin-1 (see [`Font::map`]).
+    fn sort_others(&mut self) {
+        // The sort is stable: the first glyph of a character stays first.
+        self.others.sort_by_key(|&(ch, _)| ch);
+        self.others.dedup_by_key(|&mut (ch, _)| ch);
     }
 
     /// Maps a character to a glyph, unless the character is already mapped.

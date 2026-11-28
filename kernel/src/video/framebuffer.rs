@@ -157,10 +157,16 @@ impl Framebuffer {
         if width == 0 || height == 0 {
             return;
         }
+        // The bottom and right edges are beyond the largest coordinate (and
+        // therefore outside of the screen) if computing them overflows.
         self.fill_rect(x, y, width, 1, color);
-        self.fill_rect(x, y + height - 1, width, 1, color);
         self.fill_rect(x, y, 1, height, color);
-        self.fill_rect(x + width - 1, y, 1, height, color);
+        if let Some(bottom) = y.checked_add(height - 1) {
+            self.fill_rect(x, bottom, width, 1, color);
+        }
+        if let Some(right) = x.checked_add(width - 1) {
+            self.fill_rect(right, y, 1, height, color);
+        }
     }
 
     /// Draws a glyph with its top left corner at the given position. The bits
@@ -207,8 +213,9 @@ impl Framebuffer {
         fg: Rgb,
         bg: Rgb,
     ) -> usize {
-        text.chars()
-            .fold(x, |x, ch| x + self.draw_char(x, y, ch, font, fg, bg))
+        text.chars().fold(x, |x, ch| {
+            x.saturating_add(self.draw_char(x, y, ch, font, fg, bg))
+        })
     }
 
     /// Returns the end coordinates (exclusive) of a rectangle clipped to the

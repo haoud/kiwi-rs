@@ -1,11 +1,11 @@
 use core::{
     cell::Cell,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
 
 use macros::per_cpu;
 
-use crate::{arch::x86_64, config::MAX_CPUS, library::lock::seq::Seqlock};
+use crate::{arch::x86_64, config::MAX_CPUS};
 
 /// Request the bootloader to provide information about the system's CPUs, and
 /// to start them up. This will make our life way easier since we just have to
@@ -24,8 +24,9 @@ static CPU_AVAILABLE: AtomicUsize = AtomicUsize::new(1);
 /// Whether the APs have started up and are initialized.
 static AP_READY: AtomicBool = AtomicBool::new(false);
 
-/// The identifier of the bootstrap processor (BSP).
-static BSP_ID: Seqlock<u8> = Seqlock::new(0);
+/// The identifier of the bootstrap processor (BSP). It is written once by the
+/// BSP during the initialization of the kernel, before the other CPUs start.
+static BSP_ID: AtomicU8 = AtomicU8::new(0);
 
 /// The identifier of the current CPU.
 #[per_cpu]
@@ -44,7 +45,7 @@ pub fn setup() {
         .bsp_lapic_id()
         .try_into()
         .expect("BSP LAPIC ID is too large to fit into an u8");
-    BSP_ID.write(cpu_id);
+    BSP_ID.store(cpu_id, Ordering::Relaxed);
 
     // Some assertions to ensure that the bootloader provided valid information
     // about the CPUs in the system, and that the kernel is correctly
@@ -127,5 +128,5 @@ pub fn cpu_identifier() -> u8 {
 /// Check if the current CPU is the bootstrap processor (BSP).
 #[must_use]
 pub fn is_bsp() -> bool {
-    cpu_identifier() == BSP_ID.read()
+    cpu_identifier() == BSP_ID.load(Ordering::Relaxed)
 }

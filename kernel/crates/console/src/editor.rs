@@ -24,7 +24,10 @@ impl History {
     /// history is full.
     pub fn push(&mut self, line: &str) {
         let line = line.trim();
-        if line.is_empty() || self.entries.back().is_some_and(|last| last == line) {
+        if self.capacity == 0
+            || line.is_empty()
+            || self.entries.back().is_some_and(|last| last == line)
+        {
             return;
         }
         if self.entries.len() == self.capacity {
