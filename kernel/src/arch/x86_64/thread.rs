@@ -62,11 +62,19 @@ impl LocalContext {
     /// stored in the `rdi` register.
     fn new(function: usize, param: usize) -> Self {
         let mut kstack = KernelStack::new();
+
+        // The System V ABI requires the stack pointer to be 16-byte aligned
+        // before a `call`, so a function starts with a stack pointer equal to
+        // 8 modulo 16 (the `call` has just pushed the return address). The
+        // thread starts as if its function had been called: its stack pointer
+        // is just below the top of the stack, which is page-aligned. The entry
+        // point of a thread never returns, so there is no return address.
+        let rsp = kstack.top().addr() - core::mem::size_of::<u64>();
         let cpu = cpu::InterruptFrame {
             rflags: rflags::Flags::IF | rflags::Flags::RESERVED,
             rip: cpu::Register::from(function),
             rdi: cpu::Register::from(param),
-            rsp: cpu::Register::from(kstack.top().addr()),
+            rsp: cpu::Register::from(rsp),
             cs: cpu::Register::from(u16::from(gdt::Selector::KERNEL_CODE)),
             ss: cpu::Register::from(u16::from(gdt::Selector::KERNEL_DATA)),
             ..Default::default()

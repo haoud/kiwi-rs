@@ -48,15 +48,13 @@ interrupt_enter:
     push rbx
     push rbp
     
-    # Align the stack to 16 bytes and move the pointer 
-    # to the pushed registers in RDI
+    # Move the pointer to the pushed registers in RDI. The stack is already
+    # aligned on 16 bytes, as required by the System V ABI before a `call`:
+    # the CPU aligns it before pushing the 5 registers of the interrupt frame,
+    # and the error code, the vector and the 15 registers above are pushed
+    # after them, so 22 registers (176 bytes) in total.
     mov rdi, rsp
-    sub rsp, 8
-
     call trap_handler
-
-    # Dealign the stack
-    add rsp, 8
 
     # TODO: Depending if the interrupt occurred inside the "event loop" of the
     # kernel or not (e.g. if the interrupt occurred while the kernel was
