@@ -5,7 +5,7 @@ use macros::{init, per_cpu};
 
 use crate::{
     library::lock::spin::Spinlock,
-    time::{duration::Duration, instant::Instant},
+    time::{duration::Duration, instant::Instant, jiffies::Tick},
 };
 
 /// The callback type for timers. It is a boxed closure that takes a mutable
@@ -37,6 +37,10 @@ pub enum TimerMode {
     /// deadline and the current time. This allows the timer to maintain a
     /// consistent period even if there are delays in executing the callback or
     /// in handling expired timers.
+    ///
+    /// The period is at least [`Timer::MIN_PERIOD`] (a shorter period is raised
+    /// to it), and should not be shorter than a tick of the kernel timer (see
+    /// [`Timer::new`]).
     Periodic(Duration),
 }
 
@@ -74,11 +78,44 @@ pub struct Timer {
 }
 
 impl Timer {
+    /// The shortest period of a periodic timer. A null period would make no
+    /// sense (the timer would expire continuously), and this lower bound also
+    /// rejects the periods so short that they are most likely mistakes.
+    pub const MIN_PERIOD: Duration = Duration::from_micros(100);
+
     /// Creates a new timer with the given deadline and callback. The timer is
     /// active upon creation, but must be registered with the timer manager to
     /// be executed when it expires.
+    ///
+    /// A periodic timer can have a period shorter than a tick of the kernel
+    /// timer, but there is no guarantee on how often its callback will run:
+    /// timers are only handled when a timer interrupt occurs, so the callback
+    /// usually runs once per tick and reports the other periods as missed (see
+    /// [`Timer::missed_periods`]). A warning is logged for such timers.
+    ///
+    /// A period shorter than [`Timer::MIN_PERIOD`] is most likely a mistake:
+    /// it is raised to [`Timer::MIN_PERIOD`], with a warning, rather than
+    /// stopping the whole kernel because of a faulty caller.
     #[must_use]
-    pub fn new(deadline: Instant, mode: TimerMode, callback: TimerCallback) -> Self {
+    pub fn new(deadline: Instant, mut mode: TimerMode, callback: TimerCallback) -> Self {
+        if let TimerMode::Periodic(period) = &mut mode {
+            if *period < Self::MIN_PERIOD {
+                log::warn!(
+                    "Periodic timer with a period of {} ns, raised to the minimum of {} ns",
+                    period.as_nanos(),
+                    Self::MIN_PERIOD.as_nanos()
+                );
+                *period = Self::MIN_PERIOD;
+            }
+            if *period < Tick::DURATION {
+                log::warn!(
+                    "Periodic timer with a period of {} ns, shorter than a tick: \
+                    its callback may not run at every period",
+                    period.as_nanos()
+                );
+            }
+        }
+
         Self {
             guard: TimerGuard::default(),
             mode,
@@ -100,11 +137,7 @@ impl Timer {
                 // The deadlines that passed while the timer was waiting to be
                 // handled are skipped: the callback is told how many of them
                 // were missed instead of being run once for each of them.
-                self.missed = if period > Duration::ZERO {
-                    self.lateness().as_nanos() / period.as_nanos()
-                } else {
-                    0
-                };
+                self.missed = self.lateness().as_nanos() / period.as_nanos();
 
                 // A periodic timer stays active while its callback runs, so
                 // that the callback (or anyone else) can cancel it by dropping
@@ -117,7 +150,7 @@ impl Timer {
                     // if the callback itself took more than a period.
                     let now = Instant::now();
                     self.deadline += period;
-                    if self.deadline <= now && period > Duration::ZERO {
+                    if self.deadline <= now {
                         let late = now.duration_since(self.deadline).as_nanos();
                         let missed = late / period.as_nanos() + 1;
                         self.deadline += Duration::from_nanos(missed * period.as_nanos());
@@ -319,19 +352,20 @@ impl TimerManager {
     }
 
     /// Registers a new timer with this timer manager and return a guard that
-    /// can be dropped to cancel the timer. If the timer is already expired, it
-    /// will be executed immediately and the returned guard will be inactive.
+    /// can be dropped to cancel the timer. If a one-shot timer is already
+    /// expired, it is executed immediately and the returned guard is inactive.
+    ///
+    /// A periodic timer is never executed immediately, even if it is already
+    /// expired: it is executed when the expired timers are handled. Otherwise,
+    /// a periodic timer whose next deadline is already past when it registers
+    /// itself again after its callback would run its callback again from the
+    /// callback, recursively.
     pub fn register_timer(&self, timer: Timer) -> TimerGuard {
-        if timer.expired() {
-            let guard = match &timer.mode {
-                TimerMode::Periodic(_) => timer.guard.clone(),
-                TimerMode::OneShot => TimerGuard::dummy(),
-            };
-
+        if timer.mode == TimerMode::OneShot && timer.expired() {
             if timer.active() {
                 timer.run_callback();
             }
-            guard
+            TimerGuard::dummy()
         } else {
             let guard = timer.guard.clone();
             self.timers.lock().push(timer);
@@ -408,8 +442,9 @@ pub fn register(timer: Timer) -> TimerGuard {
 /// timer is a one-shot or a periodic timer.
 ///
 /// The returned guard can be dropped to cancel the timer before it
-/// expires. If the specified instant is in the past, the callback will
-/// be executed immediately and the returned guard will be inactive.
+/// expires. If the specified instant is in the past, the callback of a
+/// one-shot timer will be executed immediately and the returned guard will be
+/// inactive, while a periodic timer will be executed at the next timer tick.
 pub fn schedule<F>(mode: TimerMode, at: Instant, callback: F) -> TimerGuard
 where
     F: FnMut(&mut Timer) + Send + 'static,
@@ -446,6 +481,9 @@ where
 /// specified period elapses. The returned guard can be dropped to cancel the
 /// timer. The first execution of the callback will be scheduled to occur after
 /// the specified period elapses from the current time.
+///
+/// A period shorter than [`Timer::MIN_PERIOD`] is raised to it. See
+/// [`Timer::new`] for the periods shorter than a tick.
 pub fn schedule_periodic<F>(period: Duration, callback: F) -> TimerGuard
 where
     F: FnMut(&mut Timer) + Send + 'static,
