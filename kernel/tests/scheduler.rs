@@ -19,11 +19,13 @@ use kernel::{
     time::duration::Duration,
 };
 
+use kernel::test::ktest;
+
 kernel::test_harness!();
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-#[test_case]
+#[ktest]
 fn spawned_threads_run_to_completion() {
     let done = Arc::new(AtomicUsize::new(0));
     for _ in 0..16 {
@@ -35,7 +37,7 @@ fn spawned_threads_run_to_completion() {
     assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 16));
 }
 
-#[test_case]
+#[ktest]
 fn finished_threads_are_removed() {
     let before = scheduler::task_count();
     let done = Arc::new(AtomicUsize::new(0));
@@ -56,7 +58,7 @@ fn finished_threads_are_removed() {
     );
 }
 
-#[test_case]
+#[ktest]
 fn busy_threads_are_preempted() {
     // Twice more threads than processors, that never yield: only preemption
     // can let all of them (and this thread) run.
@@ -87,7 +89,7 @@ fn busy_threads_are_preempted() {
     assert!(all_progressed, "Some busy threads never ran");
 }
 
-#[test_case]
+#[ktest]
 fn threads_run_on_several_processors() {
     let count = smp::cpu_count();
     if count < 2 {
@@ -111,7 +113,7 @@ fn threads_run_on_several_processors() {
     assert!(processors >= 2, "All the threads ran on a single processor");
 }
 
-#[test_case]
+#[ktest]
 fn futures_run_to_completion() {
     let done = Arc::new(AtomicUsize::new(0));
     for _ in 0..32 {
@@ -125,7 +127,7 @@ fn futures_run_to_completion() {
     assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 32));
 }
 
-#[test_case]
+#[ktest]
 fn spawning_many_threads_never_deadlocks() {
     // Threads are spawned by a preemptible thread: an interrupt may arrive at
     // any time during `spawn`, which must still never block the scheduler.

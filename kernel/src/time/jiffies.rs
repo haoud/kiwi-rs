@@ -110,6 +110,7 @@ pub fn jiffies() -> Tick {
 #[cfg(test)]
 mod tests {
     use super::{Tick, jiffies};
+    use crate::test::ktest;
     use crate::{config, test::wait, time::duration::Duration};
 
     /// Returns `n` ticks after zero.
@@ -117,7 +118,7 @@ mod tests {
         Tick::ZERO + n
     }
 
-    #[test_case]
+    #[ktest]
     fn tick_lasts_one_period_of_the_timer() {
         assert_eq!(Tick::DURATION, config::TIMER_HZ.as_duration());
         assert_eq!(
@@ -126,14 +127,14 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn ticks_to_duration_is_exact() {
         assert_eq!(Duration::from(Tick::ZERO), Duration::ZERO);
         assert_eq!(Duration::from(ticks(1)), Tick::DURATION);
         assert_eq!(Duration::from(ticks(250)), Tick::DURATION * 250);
     }
 
-    #[test_case]
+    #[ktest]
     fn duration_to_ticks_rounds_up() {
         let tick = Tick::DURATION;
         assert_eq!(Tick::from(Duration::ZERO), Tick::ZERO);
@@ -144,7 +145,7 @@ mod tests {
         assert_eq!(Tick::from(tick * 10), ticks(10));
     }
 
-    #[test_case]
+    #[ktest]
     fn tick_arithmetic() {
         let mut tick = ticks(5);
         assert_eq!((tick + 3).as_u64(), 8);
@@ -156,7 +157,7 @@ mod tests {
         assert!(ticks(1) > Tick::ZERO);
     }
 
-    #[test_case]
+    #[ktest]
     fn counter_advances_with_the_timer() {
         let start = jiffies();
         assert!(

@@ -114,3 +114,69 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
         #var
     ))
 }
+
+/// An attribute macro that declares a test of the kernel, run by the test
+/// framework of the kernel (`kernel::test`) in the unit tests and in the
+/// integration tests. The test is a function without arguments that panics
+/// when it fails:
+///
+/// ```ignore
+/// #[ktest]
+/// fn addition_works() {
+///     assert_eq!(1 + 1, 2);
+/// }
+///
+/// #[ktest(should_panic)]
+/// fn division_by_zero_panics() {
+///     let _ = core::hint::black_box(1) / core::hint::black_box(0);
+/// }
+/// ```
+///
+/// With `should_panic`, the test passes only if it panics.
+///
+/// The macro keeps the function as is and registers a `kernel::test::Test`
+/// describing it with the `#[test_case]` attribute of the unstable
+/// `custom_test_frameworks` feature, which collects the tests of the crate.
+///
+/// # Panics
+/// Panics (at compile time) if the attribute has an argument other than
+/// `should_panic`, or if the function has arguments.
+#[proc_macro_attribute]
+pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let function = parse_macro_input!(item as ItemFn);
+
+    let should_panic = if attr.is_empty() {
+        false
+    } else {
+        let argument = parse_macro_input!(attr as syn::Ident);
+        if argument != "should_panic" {
+            return syn::Error::new(argument.span(), "expected `should_panic`")
+                .to_compile_error()
+                .into();
+        }
+        true
+    };
+
+    if !function.sig.inputs.is_empty() {
+        return syn::Error::new_spanned(&function.sig.inputs, "a test cannot have arguments")
+            .to_compile_error()
+            .into();
+    }
+
+    // The test is described by a static, registered with `#[test_case]`. It
+    // refers to the kernel as `::kernel`, which the kernel crate itself also
+    // defines for its unit tests (`extern crate self as kernel`).
+    let name = &function.sig.ident;
+    let descriptor = syn::Ident::new(&format!("__KTEST_{}", name), name.span());
+    TokenStream::from(quote::quote!(
+        #function
+
+        #[test_case]
+        #[allow(non_upper_case_globals)]
+        static #descriptor: ::kernel::test::Test = ::kernel::test::Test {
+            name: concat!(module_path!(), "::", stringify!(#name)),
+            function: #name,
+            should_panic: #should_panic,
+        };
+    ))
+}

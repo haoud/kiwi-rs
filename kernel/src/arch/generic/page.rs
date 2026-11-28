@@ -35,12 +35,13 @@ mod tests {
         addr::{AllMemory, Kernel, Physical, Virtual},
         page,
     };
+    use crate::test::ktest;
 
     fn physical(address: usize) -> Physical<AllMemory> {
         Physical::new(address)
     }
 
-    #[test_case]
+    #[ktest]
     fn translation_is_linear() {
         let base = page::translate(physical(0)).expect("Physical address 0 is not mapped");
         for address in [0x1000, 0x12_3456, 0x1_0000_0000] {
@@ -49,7 +50,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn translation_round_trips() {
         for address in [0, 0x1000, 0xABCDE, 0x7FFF_F000] {
             let mapped = page::translate(physical(address)).unwrap();
@@ -58,7 +59,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn addresses_outside_of_the_direct_mapping_are_rejected() {
         let base = page::translate(physical(0)).unwrap();
         // The kernel image is not in the direct mapping.
@@ -70,7 +71,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn physical_addresses_beyond_the_mapping_are_not_translated() {
         // The highest physical address cannot be mapped in a 47-bit half of the
         // address space.

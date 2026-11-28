@@ -681,6 +681,7 @@ const fn try_align_up(addr: usize, align: usize) -> Option<usize> {
 /// 4 KiB.
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
+    use crate::test::ktest;
     use alloc::format;
 
     use super::{
@@ -692,14 +693,14 @@ mod tests {
     const KERNEL_MIN: usize = 0xFFFF_8000_0000_0000;
     const PHYSICAL_MAX: usize = (1 << 52) - 1;
 
-    #[test_case]
+    #[ktest]
     fn page_constants_are_consistent() {
         assert_eq!(PAGE_SIZE, 4096);
         assert_eq!(1 << PAGE_SHIFT, PAGE_SIZE);
         assert_eq!(PAGE_MASK, PAGE_SIZE - 1);
     }
 
-    #[test_case]
+    #[ktest]
     fn user_space_is_the_canonical_lower_half() {
         assert!(Virtual::<User>::try_new(0).is_some());
         assert!(Virtual::<User>::try_new(USER_MAX).is_some());
@@ -707,7 +708,7 @@ mod tests {
         assert!(Virtual::<User>::try_new(KERNEL_MIN).is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn kernel_space_is_the_canonical_higher_half() {
         assert!(Virtual::<Kernel>::try_new(KERNEL_MIN).is_some());
         assert!(Virtual::<Kernel>::try_new(usize::MAX).is_some());
@@ -715,7 +716,7 @@ mod tests {
         assert!(Virtual::<Kernel>::try_new(0).is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn addresses_are_classified_by_address_space() {
         assert!(matches!(
             VirtualAddress::new(0x1000),
@@ -739,22 +740,24 @@ mod tests {
         }
     }
 
-    crate::should_panic!(user_constructor_rejects_kernel_addresses, {
+    #[ktest(should_panic)]
+    fn user_constructor_rejects_kernel_addresses() {
         let _ = Virtual::<User>::new(KERNEL_MIN);
-    });
+    }
 
-    crate::should_panic!(kernel_constructor_rejects_user_addresses, {
+    #[ktest(should_panic)]
+    fn kernel_constructor_rejects_user_addresses() {
         let _ = Virtual::<Kernel>::new(0x1000);
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn physical_addresses_have_at_most_52_bits() {
         assert!(Physical::<AllMemory>::try_new(0).is_some());
         assert!(Physical::<AllMemory>::try_new(PHYSICAL_MAX).is_some());
         assert!(Physical::<AllMemory>::try_new(PHYSICAL_MAX + 1).is_none());
     }
 
-    #[test_case]
+    #[ktest]
     fn alignment_queries() {
         let address = Virtual::<User>::new(0x1234);
         assert_eq!(address.misalign(0x1000), 0x234);
@@ -765,7 +768,7 @@ mod tests {
         assert_eq!(Physical::<AllMemory>::new(0x3001).misalign(PAGE_SIZE), 1);
     }
 
-    #[test_case]
+    #[ktest]
     fn align_up_and_down() {
         let address = Virtual::<User>::new(0x1234);
         assert_eq!(address.align_down(0x1000).as_usize(), 0x1000);
@@ -779,15 +782,17 @@ mod tests {
         assert_eq!(physical.align_down(PAGE_SIZE).as_usize(), 0x1000);
     }
 
-    crate::should_panic!(alignment_must_be_a_power_of_two, {
+    #[ktest(should_panic)]
+    fn alignment_must_be_a_power_of_two() {
         let _ = Virtual::<User>::new(0x1234).align_up(3);
-    });
+    }
 
-    crate::should_panic!(zero_is_not_a_valid_alignment, {
+    #[ktest(should_panic)]
+    fn zero_is_not_a_valid_alignment() {
         let _ = Physical::<AllMemory>::new(0x1234).is_aligned(0);
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn try_align_reports_invalid_alignments_and_overflows() {
         let address = Virtual::<User>::new(0x1234);
         assert_eq!(address.try_align_up(3), None);
@@ -813,11 +818,12 @@ mod tests {
         );
     }
 
-    crate::should_panic!(align_up_out_of_the_address_space_panics, {
+    #[ktest(should_panic)]
+    fn align_up_out_of_the_address_space_panics() {
         let _ = Virtual::<Kernel>::new(usize::MAX - 10).align_up(0x1000);
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn offsets_inside_the_address_space() {
         let mut address = Virtual::<User>::new(0x1000);
         assert_eq!((address + 0x10).as_usize(), 0x1010);
@@ -832,19 +838,22 @@ mod tests {
         assert_eq!((physical - 0x5123).as_usize(), 0);
     }
 
-    crate::should_panic!(offset_leaving_the_user_space_panics, {
+    #[ktest(should_panic)]
+    fn offset_leaving_the_user_space_panics() {
         let _ = Virtual::<User>::new(USER_MAX) + 1;
-    });
+    }
 
-    crate::should_panic!(offset_below_zero_panics, {
+    #[ktest(should_panic)]
+    fn offset_below_zero_panics() {
         let _ = Physical::<AllMemory>::new(0x10) - 0x11;
-    });
+    }
 
-    crate::should_panic!(offset_overflowing_the_kernel_space_panics, {
+    #[ktest(should_panic)]
+    fn offset_overflowing_the_kernel_space_panics() {
         let _ = Virtual::<Kernel>::new(usize::MAX) + 1;
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn physical_addresses_and_frame_indexes() {
         assert_eq!(Physical::<AllMemory>::new(0x5FFF).frame_index().value(), 5);
         assert_eq!(
@@ -859,7 +868,7 @@ mod tests {
         assert!(Physical::<AllMemory>::try_from_index(PHYSICAL_MAX >> PAGE_SHIFT).is_some());
     }
 
-    #[test_case]
+    #[ktest]
     fn addresses_are_displayed_in_hexadecimal() {
         let virtual_address = Virtual::<Kernel>::new(KERNEL_MIN + 0xABC);
         assert_eq!(format!("{virtual_address}"), "0xffff800000000abc");
@@ -875,7 +884,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn conversions_to_integers_and_pointers() {
         let address = Virtual::<Kernel>::new(KERNEL_MIN + 8);
         assert_eq!(usize::from(address), KERNEL_MIN + 8);
@@ -885,7 +894,7 @@ mod tests {
         assert_eq!(usize::from(Physical::<AllMemory>::new(0x42)), 0x42);
     }
 
-    #[test_case]
+    #[ktest]
     fn addresses_are_ordered_numerically() {
         assert!(Virtual::<User>::new(0x1000) < Virtual::<User>::new(0x1001));
         assert!(Physical::<AllMemory>::new(0) < Physical::<AllMemory>::new(PHYSICAL_MAX));

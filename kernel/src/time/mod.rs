@@ -76,8 +76,9 @@ impl TimerFrequency {
 mod tests {
     use super::{Duration, TimerFrequency};
     use crate::config;
+    use crate::test::ktest;
 
-    #[test_case]
+    #[ktest]
     fn period_is_the_inverse_of_the_frequency() {
         assert_eq!(TimerFrequency::new(1).as_duration(), Duration::from_secs(1));
         assert_eq!(
@@ -94,29 +95,31 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn hertz_are_preserved() {
         for hz in [1, 100, 250, 1_000, 10_000] {
             assert_eq!(TimerFrequency::new(hz).as_hertz(), hz);
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn bounds_are_one_hertz_and_ten_kilohertz() {
         assert_eq!(TimerFrequency::MIN.as_hertz(), 1);
         assert_eq!(TimerFrequency::MAX.as_hertz(), 10_000);
         assert!(TimerFrequency::MIN < TimerFrequency::MAX);
     }
 
-    crate::should_panic!(zero_hertz_is_rejected, {
+    #[ktest(should_panic)]
+    fn zero_hertz_is_rejected() {
         let _ = TimerFrequency::new(0);
-    });
+    }
 
-    crate::should_panic!(frequency_above_ten_kilohertz_is_rejected, {
+    #[ktest(should_panic)]
+    fn frequency_above_ten_kilohertz_is_rejected() {
         let _ = TimerFrequency::new(10_001);
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn frequency_from_a_period_within_the_range() {
         assert_eq!(
             TimerFrequency::from_duration(Duration::from_millis(1)).as_hertz(),
@@ -128,7 +131,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn frequency_from_the_extreme_periods() {
         assert_eq!(
             TimerFrequency::from_duration(Duration::from_secs(1)),
@@ -140,7 +143,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn period_and_frequency_round_trip() {
         for hz in [1, 2, 10, 100, 250, 500, 1_000, 2_000, 5_000, 10_000] {
             let frequency = TimerFrequency::new(hz);
@@ -151,15 +154,17 @@ mod tests {
         }
     }
 
-    crate::should_panic!(period_shorter_than_100_microseconds_is_rejected, {
+    #[ktest(should_panic)]
+    fn period_shorter_than_100_microseconds_is_rejected() {
         let _ = TimerFrequency::from_duration(Duration::from_micros(99));
-    });
+    }
 
-    crate::should_panic!(period_longer_than_one_second_is_rejected, {
+    #[ktest(should_panic)]
+    fn period_longer_than_one_second_is_rejected() {
         let _ = TimerFrequency::from_duration(Duration::from_millis(1_001));
-    });
+    }
 
-    #[test_case]
+    #[ktest]
     fn configured_frequency_is_valid() {
         assert!(config::TIMER_HZ >= TimerFrequency::MIN && config::TIMER_HZ <= TimerFrequency::MAX);
     }

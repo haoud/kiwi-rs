@@ -54,8 +54,9 @@ test binary runs its tests. The panic handler also belongs to the binary.
 The test framework is in `src/test/`, compiled only for the tests (unit tests,
 or the `testing` feature, enabled for the integration tests by the
 dev-dependency of the kernel on itself). It relies on the unstable
-`custom_test_frameworks` feature: the compiler collects the functions
-annotated with `#[test_case]` and gives them to `kernel::test::runner`.
+`custom_test_frameworks` feature: the `#[ktest]` attribute (a procedural macro
+of the `macros` crate) describes each test with a `kernel::test::Test`, which
+the compiler collects and gives to `kernel::test::runner`.
 
 The runner is started in a kernel thread, while the bootstrap processor runs
 the scheduler like in the real kernel: the tests run with the interrupts
@@ -70,7 +71,7 @@ boots the kernel again, asking it to skip the tests already run (with
 `ktest.skip=<index>` on the command line of the kernel). Every test is thus run
 and reported, even after a failure or a hang.
 
-A test that must panic is declared with `kernel::should_panic!`.
+A test that passes only if it panics is declared with `#[ktest(should_panic)]`.
 
 ### Runner
 
@@ -107,22 +108,24 @@ first investigated (kernel, test or environment); an assertion is never
 weakened to make a test pass without a technical reason written next to it.
 
 **A unit test.** Add a test to the `tests` module at the end of the file of
-the code to test (or create the module), and use `#[test_case]` instead of
+the code to test (or create the module), and use `#[ktest]` instead of
 `#[test]`:
 
 ```rust
 #[cfg(test)]
 mod tests {
     use super::Duration;
+    use crate::test::ktest;
 
-    #[test_case]
+    #[ktest]
     fn conversions_round_down() {
         assert_eq!(Duration::from_nanos(1_999).as_micros(), 1);
     }
 
-    crate::should_panic!(division_by_zero_panics, {
+    #[ktest(should_panic)]
+    fn division_by_zero_panics() {
         let _ = Duration::from_secs(1) / 0;
-    });
+    }
 }
 ```
 
@@ -142,9 +145,11 @@ tests using `#[test]`.
 #![test_runner(kernel::test::runner)]
 #![reexport_test_harness_main = "test_main"]
 
+use kernel::test::ktest;
+
 kernel::test_harness!();
 
-#[test_case]
+#[ktest]
 fn threads_run() { /* ... */ }
 ```
 

@@ -19,6 +19,8 @@ use kernel::{
     video::{Font, Framebuffer, Rgb, framebuffer::Error},
 };
 
+use kernel::test::ktest;
+
 kernel::test_harness!();
 
 /// The framebuffer, taken by the first test that needs it.
@@ -61,14 +63,14 @@ fn expected(format: PixelFormat, color: Rgb) -> u32 {
         | component(color.blue, format.blue_shift, format.blue_size)
 }
 
-#[test_case]
+#[ktest]
 fn framebuffer_can_only_be_taken_once() {
     let (width, height) = with_framebuffer(|fb| (fb.width(), fb.height()));
     assert_eq!((width, height), (info().width, info().height));
     assert!(matches!(Framebuffer::take(), Err(Error::AlreadyTaken)));
 }
 
-#[test_case]
+#[ktest]
 fn colors_are_encoded_with_the_pixel_format() {
     let format = info().format;
     with_framebuffer(|fb| {
@@ -82,7 +84,7 @@ fn colors_are_encoded_with_the_pixel_format() {
     });
 }
 
-#[test_case]
+#[ktest]
 fn clear_fills_every_visible_pixel() {
     let info = info();
     with_framebuffer(|fb| fb.clear(RED));
@@ -94,7 +96,7 @@ fn clear_fills_every_visible_pixel() {
     }
 }
 
-#[test_case]
+#[ktest]
 fn put_pixel_ignores_pixels_outside_of_the_screen() {
     let info = info();
     with_framebuffer(|fb| {
@@ -112,7 +114,7 @@ fn put_pixel_ignores_pixels_outside_of_the_screen() {
     assert_eq!(pixel(0, info.height - 1), black);
 }
 
-#[test_case]
+#[ktest]
 fn fill_rect_is_clipped_to_the_screen() {
     let info = info();
     let (w, h) = (info.width, info.height);
@@ -140,7 +142,7 @@ fn fill_rect_is_clipped_to_the_screen() {
     }
 }
 
-#[test_case]
+#[ktest]
 fn draw_rect_draws_an_outline() {
     let info = info();
     with_framebuffer(|fb| {
@@ -163,7 +165,7 @@ fn draw_rect_draws_an_outline() {
     }
 }
 
-#[test_case]
+#[ktest]
 fn draw_rect_outside_of_the_screen_draws_nothing() {
     let info = info();
     with_framebuffer(|fb| {
@@ -183,7 +185,7 @@ fn draw_rect_outside_of_the_screen_draws_nothing() {
     }
 }
 
-#[test_case]
+#[ktest]
 fn draw_text_draws_the_glyphs_of_the_font() {
     let info = info();
     let font = Font::regular();

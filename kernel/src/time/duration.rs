@@ -166,8 +166,9 @@ impl Sum for Duration {
 #[cfg(test)]
 mod tests {
     use super::Duration;
+    use crate::test::ktest;
 
-    #[test_case]
+    #[ktest]
     fn constructors_use_si_units() {
         assert_eq!(Duration::from_secs(3).as_nanos(), 3_000_000_000);
         assert_eq!(Duration::from_millis(3).as_nanos(), 3_000_000);
@@ -175,7 +176,7 @@ mod tests {
         assert_eq!(Duration::from_nanos(3).as_nanos(), 3);
     }
 
-    #[test_case]
+    #[ktest]
     fn conversions_round_down() {
         let duration = Duration::from_nanos(1_999_999_999);
         assert_eq!(duration.as_secs(), 1);
@@ -184,7 +185,7 @@ mod tests {
         assert_eq!(Duration::from_nanos(999).as_micros(), 0);
     }
 
-    #[test_case]
+    #[ktest]
     fn conversions_agree_with_core_duration() {
         for nanos in [0, 1, 999, 1_000, 123_456_789, 86_400_000_000_123, u64::MAX] {
             let ours = Duration::from_nanos(nanos);
@@ -195,28 +196,28 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn zero_is_the_empty_duration() {
         assert_eq!(Duration::ZERO, Duration::none());
         assert_eq!(Duration::ZERO.as_nanos(), 0);
         assert_eq!(Duration::ZERO, Duration::from_secs(0));
     }
 
-    #[test_case]
+    #[ktest]
     fn equal_durations_built_with_different_units_are_equal() {
         assert_eq!(Duration::from_secs(2), Duration::from_millis(2_000));
         assert_eq!(Duration::from_millis(2), Duration::from_micros(2_000));
         assert_eq!(Duration::from_micros(2), Duration::from_nanos(2_000));
     }
 
-    #[test_case]
+    #[ktest]
     fn durations_are_ordered_by_length() {
         assert!(Duration::from_nanos(1) > Duration::ZERO);
         assert!(Duration::from_millis(1) < Duration::from_micros(1_001));
         assert!(Duration::from_secs(1) > Duration::from_millis(999));
     }
 
-    #[test_case]
+    #[ktest]
     fn arithmetic_operators() {
         let a = Duration::from_millis(1_500);
         let b = Duration::from_millis(500);
@@ -227,7 +228,7 @@ mod tests {
         assert_eq!(Duration::from_nanos(10) / 3, Duration::from_nanos(3));
     }
 
-    #[test_case]
+    #[ktest]
     fn compound_assignment_operators() {
         let mut duration = Duration::from_secs(1);
         duration += Duration::from_millis(500);
@@ -240,7 +241,7 @@ mod tests {
         assert_eq!(duration, Duration::from_secs(1));
     }
 
-    #[test_case]
+    #[ktest]
     fn sum_of_durations() {
         let total: Duration = (1..=4).map(Duration::from_secs).sum();
         assert_eq!(total, Duration::from_secs(10));
@@ -248,7 +249,7 @@ mod tests {
         assert_eq!(empty, Duration::ZERO);
     }
 
-    #[test_case]
+    #[ktest]
     fn constructors_are_usable_in_constants() {
         const TIMEOUT: Duration = Duration::from_millis(50);
         assert_eq!(TIMEOUT.as_micros(), 50_000);

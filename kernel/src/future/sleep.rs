@@ -56,6 +56,7 @@ pub fn sleep(duration: Duration) -> Sleep {
 /// and never before.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::sync::Arc;
     use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -73,7 +74,7 @@ mod tests {
         Instant::now().duration_since(origin).as_nanos()
     }
 
-    #[test_case]
+    #[ktest]
     fn sleep_completes_after_its_duration() {
         let origin = Instant::now();
         let done_at = Arc::new(AtomicU64::new(0));

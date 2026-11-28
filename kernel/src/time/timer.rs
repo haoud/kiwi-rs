@@ -517,6 +517,7 @@ pub fn handle_expired_timers() {
 /// clock of the kernel, driven by the timer interrupts.
 #[cfg(test)]
 mod tests {
+    use crate::test::ktest;
     use alloc::{boxed::Box, sync::Arc, vec::Vec};
     use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -554,17 +555,17 @@ mod tests {
         assert!(wait::until(TIMEOUT, || Instant::now() >= deadline));
     }
 
-    #[test_case]
+    #[ktest]
     fn default_mode_is_one_shot() {
         assert_eq!(TimerMode::default(), TimerMode::OneShot);
     }
 
-    #[test_case]
+    #[ktest]
     fn dummy_guard_is_inactive() {
         assert!(!TimerGuard::dummy().is_active());
     }
 
-    #[test_case]
+    #[ktest]
     fn new_guard_is_active_and_shared_by_its_clones() {
         let guard = TimerGuard::default();
         let clone = guard.clone();
@@ -576,21 +577,21 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn dropping_any_guard_cancels_the_timer() {
         let guard = TimerGuard::default();
         drop(guard.clone());
         assert!(!guard.is_active());
     }
 
-    #[test_case]
+    #[ktest]
     fn ignored_guard_keeps_the_timer_active() {
         let guard = TimerGuard::default();
         guard.clone().ignore();
         assert!(guard.is_active());
     }
 
-    #[test_case]
+    #[ktest]
     fn rearmed_guard_is_active_again() {
         let mut guard = TimerGuard::default();
         guard.cancel();
@@ -598,7 +599,7 @@ mod tests {
         assert!(guard.is_active());
     }
 
-    #[test_case]
+    #[ktest]
     fn timer_expires_at_its_deadline() {
         let deadline = Instant::now() + Duration::from_millis(30);
         let (timer, _) = counting_timer(deadline);
@@ -608,7 +609,7 @@ mod tests {
         assert!(timer.expired(), "Timer not expired at its deadline");
     }
 
-    #[test_case]
+    #[ktest]
     fn manager_runs_the_callback_once_after_the_deadline() {
         let manager = TimerManager::new();
         let deadline = Instant::now() + Duration::from_millis(30);
@@ -641,7 +642,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn manager_never_runs_a_cancelled_timer() {
         let manager = TimerManager::new();
         let deadline = Instant::now() + Duration::from_millis(10);
@@ -652,7 +653,7 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0, "A cancelled timer ran");
     }
 
-    #[test_case]
+    #[ktest]
     fn manager_never_runs_a_timer_cancelled_after_its_deadline() {
         let manager = TimerManager::new();
         let deadline = Instant::now() + Duration::from_millis(10);
@@ -664,7 +665,7 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0, "A cancelled timer ran");
     }
 
-    #[test_case]
+    #[ktest]
     fn manager_runs_an_expired_timer_when_registered() {
         let manager = TimerManager::new();
         let (timer, count) = counting_timer(Instant::now());
@@ -700,7 +701,7 @@ mod tests {
         (timer, seen)
     }
 
-    #[test_case]
+    #[ktest]
     fn expired_periodic_timer_is_not_run_when_registered() {
         let manager = TimerManager::new();
         let (timer, seen) = observing_periodic_timer(Instant::now(), Duration::from_millis(10));
@@ -717,7 +718,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn periodic_callback_knows_how_late_it_runs() {
         // The timer is handled 25 ms after its deadline, with a period of
         // 10 ms: two whole periods elapsed after the deadline.
@@ -743,7 +744,7 @@ mod tests {
         assert!(missed >= 2);
     }
 
-    #[test_case]
+    #[ktest]
     fn on_time_periodic_callback_missed_no_period() {
         let manager = TimerManager::new();
         let period = Duration::from_millis(100);
@@ -758,7 +759,7 @@ mod tests {
         assert_eq!(missed, 0);
     }
 
-    #[test_case]
+    #[ktest]
     fn too_short_period_is_raised_to_the_minimum() {
         // A period of 1 ns must neither panic nor be used as is: the missed
         // periods are counted with the minimum period.
@@ -773,7 +774,7 @@ mod tests {
         assert_eq!(missed, lateness.as_nanos() / Timer::MIN_PERIOD.as_nanos());
     }
 
-    #[test_case]
+    #[ktest]
     fn one_shot_callback_missed_no_period() {
         let manager = TimerManager::new();
         let missed = Arc::new(AtomicU64::new(u64::MAX));
@@ -790,7 +791,7 @@ mod tests {
         assert_eq!(missed.load(Ordering::SeqCst), 0);
     }
 
-    #[test_case]
+    #[ktest]
     fn manager_runs_all_the_expired_timers_and_only_them() {
         let manager = TimerManager::new();
         let start = Instant::now();
@@ -822,7 +823,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn one_shot_timer_fires_after_its_deadline() {
         // The time of the callback is stored as an offset from `origin`, plus one
         // so that zero means that the callback has not run yet.
@@ -845,7 +846,7 @@ mod tests {
         drop(guard);
     }
 
-    #[test_case]
+    #[ktest]
     fn dropping_the_guard_cancels_the_timer() {
         let fired = Arc::new(AtomicBool::new(false));
         let guard = time::timer::schedule_in(Duration::from_millis(20), {
@@ -857,7 +858,7 @@ mod tests {
         assert!(!fired.load(Ordering::SeqCst), "A cancelled timer fired");
     }
 
-    #[test_case]
+    #[ktest]
     fn ignored_guard_does_not_cancel_the_timer() {
         let fired = Arc::new(AtomicBool::new(false));
         time::timer::schedule_in(Duration::from_millis(10), {
@@ -868,7 +869,7 @@ mod tests {
         assert!(wait::until(TIMEOUT, || fired.load(Ordering::SeqCst)));
     }
 
-    #[test_case]
+    #[ktest]
     fn timer_in_the_past_fires_immediately() {
         let fired = Arc::new(AtomicBool::new(false));
         let guard = time::timer::schedule_at(Instant::now(), {
@@ -885,7 +886,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn rearmed_one_shot_timer_fires_again() {
         let count = Arc::new(AtomicUsize::new(0));
         time::timer::schedule_in(Duration::from_millis(5), {
@@ -907,7 +908,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn timer_callback_runs_on_the_registering_cpu() {
         for _ in 0..8 {
             let ran_on = Arc::new(AtomicUsize::new(usize::MAX));
@@ -926,7 +927,7 @@ mod tests {
         }
     }
 
-    #[test_case]
+    #[ktest]
     fn periodic_timer_fires_once_per_period() {
         let count = Arc::new(AtomicUsize::new(0));
         let period = Duration::from_millis(10);
@@ -952,7 +953,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn periodic_timer_stops_when_cancelled() {
         let count = Arc::new(AtomicUsize::new(0));
         let guard = time::timer::schedule_periodic(Duration::from_millis(5), {
@@ -975,7 +976,7 @@ mod tests {
         );
     }
 
-    #[test_case]
+    #[ktest]
     fn periodic_timer_cancelled_from_its_callback_stops() {
         // The guard is stored where the callback can reach it, and the callback
         // drops it (cancelling its own timer) the third time it runs.
