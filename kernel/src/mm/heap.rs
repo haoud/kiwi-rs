@@ -34,7 +34,7 @@ impl Deref for LockedHeap {
 unsafe impl GlobalAlloc for LockedHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.0
-            .lock_irq_safe()
+            .lock()
             .allocate_first_fit(layout)
             .ok()
             .map_or(core::ptr::null_mut(), core::ptr::NonNull::as_ptr)
@@ -42,7 +42,7 @@ unsafe impl GlobalAlloc for LockedHeap {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         self.0
-            .lock_irq_safe()
+            .lock()
             .deallocate(NonNull::new_unchecked(ptr), layout);
     }
 }
@@ -87,7 +87,7 @@ pub struct HeapStatistics {
 /// Returns the usage of the kernel heap.
 #[must_use]
 pub fn statistics() -> HeapStatistics {
-    let heap = ALLOCATOR.lock_irq_safe();
+    let heap = ALLOCATOR.lock();
     HeapStatistics {
         size: heap.size(),
         used: heap.used(),

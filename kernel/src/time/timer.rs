@@ -264,7 +264,7 @@ impl TimerManager {
             guard
         } else {
             let guard = timer.guard.clone();
-            self.timers.lock_irq_safe().push(timer);
+            self.timers.lock().push(timer);
             guard
         }
     }
@@ -280,7 +280,7 @@ impl TimerManager {
         // there are no more expired timers.
         let expired: Vec<Timer> = self
             .timers
-            .lock_irq_safe()
+            .lock()
             .extract_if(.., |timer| timer.expired() || !timer.active())
             .filter(Timer::active)
             .collect();

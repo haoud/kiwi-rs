@@ -54,6 +54,11 @@ impl<T: ?Sized> Spinlock<T> {
     /// This is *extremely* unsafe if the lock is not held by the current
     /// thread, but can be useful in some instances for exposing the lock
     /// to FFI that doesn't know how to deal with RAII.
+    ///
+    /// This only releases the lock: the interrupt state saved by the guard
+    /// that was forgotten (e.g. with [`core::mem::forget`]) is not restored,
+    /// so the interrupts stay disabled on the current CPU. The caller must
+    /// restore them itself if needed.
     pub unsafe fn force_unlock(&self) {
         self.lock.store(false, Ordering::Release);
     }
@@ -61,33 +66,11 @@ impl<T: ?Sized> Spinlock<T> {
     /// Try to acquire the lock and return a guard that provides access to the
     /// protected data if successful. If the lock is already held, this method
     /// returns `None` immediately without blocking.
+    ///
+    /// Like [`Spinlock::lock`], the interrupts are disabled while the guard
+    /// exists, and their previous state is restored when it is dropped (or
+    /// immediately if the lock cannot be acquired).
     pub fn try_lock(&self) -> Option<SpinlockGuard<'_, T>> {
-        // Attempt to acquire the lock by updating atomically from `false` to
-        // `true` if the current value is `false`. A weak compare-and-exchange
-        // is used here to allow for spurious failures even if the lock is not
-        // currently held, but can improve performance on some platforms.
-        if self
-            .lock
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            Some(SpinlockGuard {
-                // SAFETY: We have successfully acquired the lock meaning that
-                // we have exclusive access to the data: it is safe to create a
-                // mutable reference to the inner data.
-                data: unsafe { self.data.as_mut_unchecked() },
-                lock: &self.lock,
-            })
-        } else {
-            None
-        }
-    }
-
-    /// Try to acquire the lock while also disabling interrupts to prevent
-    /// deadlocks if the lock can be acquired by an interrupt handler. If the
-    /// lock is already held, this method returns `None` immediately without
-    /// blocking and restores the previous interrupt state.
-    pub fn try_lock_irq_safe(&self) -> Option<SpinlockGuardIrqSafe<'_, T>> {
         // Attempt to acquire the lock by updating atomically from `false` to
         // `true` if the current value is `false`. A weak compare-and-exchange
         // is used here to allow for spurious failures even if the lock is not
@@ -98,7 +81,7 @@ impl<T: ?Sized> Spinlock<T> {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            Some(SpinlockGuardIrqSafe {
+            Some(SpinlockGuard {
                 // SAFETY: We have successfully acquired the lock meaning that
                 // we have exclusive access to the data: it is safe to create a
                 // mutable reference to the inner data.
@@ -115,9 +98,25 @@ impl<T: ?Sized> Spinlock<T> {
     /// access to the inner data. The lock will be automatically released when
     /// the guard will fall out of scope.
     ///
-    /// If the lock is currently held by another thread, this method will loop
+    /// The interrupts of the current CPU are disabled while the guard exists,
+    /// and their previous state is restored when it is dropped. This is what
+    /// makes a spinlock safe to use anywhere:
+    /// - an interrupt handler cannot try to take a lock already held by the
+    ///   code it interrupted on the same CPU, which would deadlock;
+    /// - a thread cannot be preempted by the timer while it holds a lock: the
+    ///   scheduler of the same CPU would otherwise wait forever for a lock
+    ///   held by the suspended thread.
+    ///
+    /// If the lock is currently held by another CPU, this method will loop
     /// until the lock becomes available, wasting precious CPU cycles in the
     /// meantime.
+    ///
+    /// TODO: Disabling the interrupts for every lock increases the interrupt
+    /// latency, and costs a few cycles even for the locks that are never used
+    /// by an interrupt handler nor by the scheduler. Once the kernel has a
+    /// per-CPU preemption counter (incremented while a lock is held, so that
+    /// the scheduler never preempts a thread holding a lock), only the locks
+    /// shared with interrupt handlers will need to disable the interrupts.
     pub fn lock(&self) -> SpinlockGuard<'_, T> {
         loop {
             if let Some(guard) = self.try_lock() {
@@ -130,53 +129,16 @@ impl<T: ?Sized> Spinlock<T> {
         }
     }
 
-    /// Locks the [`Spinlock`] and returns a guard that permits an exclusive
-    /// access to the inner data and can be safely used in interrupt handlers
-    /// by disabling interrupts during the duration of the lock. In order to be
-    /// effective, the `*_irq_safe` methods should be used in all code paths, even
-    /// those that are not in interrupt context.
-    ///
-    /// The lock will be automatically released and the previous interrupt
-    /// state will be restored when the guard will fall out of scope.
-    ///
-    /// If the lock is currently held by another thread, this method will loop
-    /// until the lock becomes available, wasting precious CPU cycles in the
-    /// meantime.
-    pub fn lock_irq_safe(&self) -> SpinlockGuardIrqSafe<'_, T> {
-        loop {
-            if let Some(guard) = self.try_lock_irq_safe() {
-                return guard;
-            }
-
-            while self.lock.load(Ordering::Relaxed) {
-                core::hint::spin_loop();
-            }
-        }
-    }
-
     /// Locks the [`Spinlock`] and executes the given closure with a mutable
     /// reference to the inner data. The lock will be automatically released
-    /// when the closure returns.
+    /// and the previous interrupt state will be restored when the closure
+    /// returns.
     ///
     /// This method is a convenient wrapper around `lock` that allows for a
     /// more precise control over the scope of the lock, and can help to avoid
     /// accidentally holding the lock for longer than necessary.
     pub fn with_lock<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let mut guard = self.lock();
-        f(&mut *guard)
-    }
-
-    /// Locks the [`Spinlock`] and executes the given closure with a mutable
-    /// reference to the inner data while also disabling interrupts to prevent
-    /// deadlocks if the lock can be acquired by an interrupt handler. The lock
-    /// will be automatically released and the previous interrupt state will be
-    /// restored when the closure returns.
-    ///
-    /// This method is a convenient wrapper around `lock_irq_safe` that allows
-    /// for a more precise control over the scope of the lock, and can help to
-    /// avoid accidentally holding the lock for longer than necessary.
-    pub fn with_lock_irq_safe<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let mut guard = self.lock_irq_safe();
         f(&mut *guard)
     }
 }
@@ -207,6 +169,11 @@ impl<T: ?Sized> Drop for Spinlock<T> {
 pub struct SpinlockGuard<'a, T: ?Sized> {
     lock: &'a AtomicBool,
     data: &'a mut T,
+
+    /// Restores the previous interrupt state when the guard is dropped, after
+    /// the lock is released (the fields are dropped after `Drop::drop`).
+    #[allow(unused)]
+    irq_guard: arch::irq::IrqGuard,
 }
 
 impl<T: Sized> SpinlockGuard<'_, T> {
@@ -240,53 +207,8 @@ impl<T: ?Sized> DerefMut for SpinlockGuard<'_, T> {
 
 impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
     fn drop(&mut self) {
-        self.lock.store(false, Ordering::Release);
-    }
-}
-
-#[must_use = "Locking a spinlock without using the guard is likely a mistake since the \
-    lock will be immediately released when the guard is dropped"]
-pub struct SpinlockGuardIrqSafe<'a, T: ?Sized> {
-    lock: &'a AtomicBool,
-    data: &'a mut T,
-
-    #[allow(unused)]
-    irq_guard: arch::irq::IrqGuard,
-}
-
-impl<T: Sized> SpinlockGuardIrqSafe<'_, T> {
-    /// Sets the value of the inner data to the given value.
-    pub fn set(&mut self, value: T) {
-        *self.data = value;
-    }
-}
-
-impl<T: Sized + Copy> SpinlockGuardIrqSafe<'_, T> {
-    /// Gets a copy of the inner data without consuming the guard.
-    #[must_use]
-    pub fn copy(&self) -> T {
-        *self.data
-    }
-}
-
-impl<T: ?Sized> Deref for SpinlockGuardIrqSafe<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        self.data
-    }
-}
-
-impl<T: ?Sized> DerefMut for SpinlockGuardIrqSafe<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.data
-    }
-}
-
-impl<T: ?Sized> Drop for SpinlockGuardIrqSafe<'_, T> {
-    fn drop(&mut self) {
-        // Release the lock and restore the previous interrupt state by
-        // dropping the `IrqGuard` after the lock is released.
+        // Release the lock. The previous interrupt state is restored just
+        // after, when the `IrqGuard` is dropped.
         self.lock.store(false, Ordering::Release);
     }
 }
