@@ -3,6 +3,19 @@ name = "kernel"
 version = "0.1.0"
 edition = "2024"
 
+# The kernel is a library shared by the kernel binary (`src/main.rs`) and the
+# integration tests (`tests/`), which boot the same kernel with another entry
+# point. The tests run in QEMU: see `tests/README.md`.
+[lib]
+doctest = false
+bench = false
+
+[[bin]]
+name = "kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
 [workspace]
 members = [
     "crates/console",
@@ -24,6 +37,10 @@ log = "0.4"
 undocumented_unsafe_blocks = "warn"
 pedantic = "warn"
 all = "warn"
+
+# Enables the test framework of the kernel for its integration tests.
+[dev-dependencies]
+kernel = { path = ".", features = ["testing"] }
 
 [dependencies]
 usize_cast = { workspace = true }
@@ -54,6 +71,10 @@ logging = []
 # meant to debug the kernel and is not included by default to keep release
 # builds small: use `make build-debug` or `make run-debug` to enable it.
 debug-console = ["dep:console"]
+
+# The test framework of the kernel (`src/test`), needed by the integration
+# tests (`cargo test --features testing`).
+testing = []
 
 [lints]
 workspace = true

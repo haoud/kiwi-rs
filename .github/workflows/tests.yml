@@ -1,0 +1,53 @@
+# Runs the checks of Kiwi on each push to master and on each pull request: the
+# formatting and the lints (rustfmt, clippy), the tests of the debug console on
+# the host, then the unit and integration tests of the kernel in QEMU, in debug
+# and in release builds. See `kernel/tests/README.md` for the details.
+#
+# QEMU emulates the processor (TCG), like on a development machine without
+# KVM: it is slower, but the timings are the ones the tests were written for.
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v4
+
+      - name: Install QEMU and xorriso
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 xorriso
+
+      # Install the toolchain pinned in `kernel/rust-toolchain.toml`.
+      - name: Install the Rust toolchain
+        working-directory: kernel
+        run: rustup toolchain install
+
+      - name: Cache the Cargo build files
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel
+
+      # The formatting and the lints are checked first: they are much faster
+      # than the tests. Any clippy warning makes the job fail.
+      - name: Check the formatting and the lints
+        run: make lint
+
+      - name: Test the debug console
+        run: make test-console
+
+      - name: Test the kernel (debug build)
+        run: make test-kernel
+
+      - name: Test the kernel (release build)
+        run: make test-kernel-release

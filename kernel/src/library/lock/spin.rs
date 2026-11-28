@@ -212,3 +212,189 @@ impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
         self.lock.store(false, Ordering::Release);
     }
 }
+
+/// Tests of [`Spinlock`], a mutual exclusion lock.
+///
+/// Expected behaviors: only one guard can exist at a time, the lock is
+/// released when the guard is dropped, and the interrupts of the processor are
+/// disabled while a guard exists, then restored to their previous state
+/// (enabled or not) when it is dropped, like `spin_lock_irqsave` and
+/// `spin_unlock_irqrestore` in Linux.
+#[cfg(test)]
+mod tests {
+    use crate::test::ktest;
+    use alloc::{format, sync::Arc, vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::Spinlock;
+    use crate::{
+        arch::{
+            irq::{self, State},
+            smp,
+        },
+        scheduler,
+        test::wait,
+        time::duration::Duration,
+    };
+
+    #[ktest]
+    fn guard_gives_access_to_the_data() {
+        let lock = Spinlock::new(41);
+        *lock.lock() += 1;
+        assert_eq!(*lock.lock(), 42);
+        let mut guard = lock.lock();
+        guard.set(7);
+        assert_eq!(guard.copy(), 7);
+    }
+
+    #[ktest]
+    fn lock_is_exclusive_until_the_guard_is_dropped() {
+        let lock = Spinlock::new(());
+        assert!(!lock.is_locked());
+        let guard = lock.lock();
+        assert!(lock.is_locked());
+        assert!(
+            lock.try_lock().is_none(),
+            "Two guards exist at the same time"
+        );
+        drop(guard);
+        assert!(!lock.is_locked());
+        assert!(lock.try_lock().is_some());
+    }
+
+    #[ktest]
+    fn try_lock_succeeds_on_a_free_lock() {
+        let lock = Spinlock::new(0);
+        for _ in 0..10_000 {
+            assert!(
+                lock.try_lock().is_some(),
+                "try_lock failed although the lock is free"
+            );
+        }
+    }
+
+    #[ktest]
+    fn with_lock_returns_the_result_of_the_closure() {
+        let lock = Spinlock::new(vec![1, 2, 3]);
+        let sum: i32 = lock.with_lock(|v| {
+            v.push(4);
+            v.iter().sum()
+        });
+        assert_eq!(sum, 10);
+        assert!(!lock.is_locked());
+    }
+
+    #[ktest]
+    fn lock_disables_and_restores_enabled_interrupts() {
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        let lock = Spinlock::new(());
+        {
+            let _guard = lock.lock();
+            assert_eq!(irq::enabled(), State::Disabled);
+        }
+        assert_eq!(irq::enabled(), State::Enabled);
+        assert_eq!(lock.with_lock(|()| irq::enabled()), State::Disabled);
+        assert_eq!(irq::enabled(), State::Enabled);
+        {
+            let _guard = lock.try_lock().unwrap();
+            assert_eq!(irq::enabled(), State::Disabled);
+        }
+        assert_eq!(irq::enabled(), State::Enabled);
+    }
+
+    #[ktest]
+    fn lock_keeps_disabled_interrupts_disabled() {
+        irq::disable();
+        let lock = Spinlock::new(());
+        drop(lock.lock());
+        let state = irq::enabled();
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        assert_eq!(state, State::Disabled, "The lock enabled the interrupts");
+    }
+
+    #[ktest]
+    fn nested_locks_restore_interrupts_only_at_the_end() {
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        let (a, b) = (Spinlock::new(()), Spinlock::new(()));
+        let guard_a = a.lock();
+        let guard_b = b.lock();
+        drop(guard_b);
+        assert_eq!(irq::enabled(), State::Disabled);
+        drop(guard_a);
+        assert_eq!(irq::enabled(), State::Enabled);
+    }
+
+    #[ktest]
+    fn failed_try_lock_restores_interrupts() {
+        let lock = Spinlock::new(());
+        let guard = lock.lock();
+        // The interrupts are disabled by the guard: enable them to check that
+        // a failed `try_lock` gives them back as it found them.
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        assert!(lock.try_lock().is_none());
+        assert_eq!(irq::enabled(), State::Enabled);
+        drop(guard);
+    }
+
+    #[ktest]
+    fn force_unlock_releases_the_lock() {
+        let lock = Spinlock::new(());
+        core::mem::forget(lock.lock());
+        assert!(lock.is_locked());
+        // SAFETY: The guard was forgotten, nobody accesses the data.
+        unsafe { lock.force_unlock() };
+        // As documented, the interrupt state saved by the forgotten guard is
+        // not restored: the caller must enable the interrupts again.
+        assert_eq!(irq::enabled(), State::Disabled);
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        assert!(lock.try_lock().is_some());
+    }
+
+    #[ktest]
+    fn debug_shows_the_data_or_the_lock_state() {
+        let lock = Spinlock::new(5);
+        assert_eq!(format!("{lock:?}"), "Spinlock { data: 5 }");
+        let _guard = lock.lock();
+        assert_eq!(format!("{lock:?}"), "Spinlock { <locked> }");
+    }
+
+    #[ktest]
+    fn default_lock_contains_the_default_value() {
+        let lock: Spinlock<u32> = Spinlock::default();
+        assert_eq!(*lock.lock(), 0);
+    }
+
+    #[ktest]
+    fn lock_provides_mutual_exclusion_between_processors() {
+        const INCREMENTS: usize = 20_000;
+        let threads = 2 * smp::cpu_count();
+        let counter = Arc::new(Spinlock::new(0usize));
+        let done = Arc::new(AtomicUsize::new(0));
+        for i in 0..threads {
+            let (counter, done) = (Arc::clone(&counter), Arc::clone(&done));
+            scheduler::spawn(move || {
+                for _ in 0..INCREMENTS {
+                    // A non-atomic read-modify-write: increments are lost
+                    // without mutual exclusion.
+                    if i % 2 == 0 {
+                        let mut guard = counter.lock();
+                        let value = core::hint::black_box(*guard);
+                        *guard = value + 1;
+                    } else {
+                        counter.with_lock(|value| *value = core::hint::black_box(*value) + 1);
+                    }
+                }
+                done.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        assert!(wait::until(Duration::from_secs(30), || done
+            .load(Ordering::SeqCst)
+            == threads));
+        assert_eq!(*counter.lock(), threads * INCREMENTS);
+    }
+}
