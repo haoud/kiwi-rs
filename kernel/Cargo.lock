@@ -206,6 +206,7 @@ dependencies = [
  "bitfield",
  "bitflags",
  "console",
+ "kernel",
  "limine",
  "linked_list_allocator",
  "log",

@@ -13,7 +13,7 @@
 //!
 //! The console can be extended with new commands (see [`command`]) and new
 //! panels in its sidebar (see [`panel`]).
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 

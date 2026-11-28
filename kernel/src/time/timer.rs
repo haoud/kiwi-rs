@@ -505,3 +505,501 @@ where
 pub fn handle_expired_timers() {
     TIMER_MANAGER.local().handle_expired_timers();
 }
+
+/// Tests of the timers.
+///
+/// The expected behaviors are the documented contract of the timer API: a
+/// timer never fires before its deadline, dropping any guard of a timer cancels
+/// it unless the guard was ignored, an expired timer runs immediately when it
+/// is registered (and the guard of a one-shot timer is then inactive), a
+/// periodic timer fires once per period until it is cancelled, and a callback
+/// runs on the processor that registered the timer. The tests use the real
+/// clock of the kernel, driven by the timer interrupts.
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, sync::Arc, vec::Vec};
+    use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    use super::{Timer, TimerGuard, TimerManager, TimerMode};
+    use crate::{
+        arch::{irq, smp},
+        library::lock::spin::Spinlock,
+        test::wait,
+        time::{self, duration::Duration, instant::Instant},
+    };
+
+    /// A generous upper bound for anything that should happen "soon".
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// Returns the time elapsed since `origin` in nanoseconds, to store it in an
+    /// atomic.
+    fn offset_since(origin: Instant) -> u64 {
+        Instant::now().duration_since(origin).as_nanos()
+    }
+
+    /// Creates a one-shot timer counting its executions.
+    fn counting_timer(deadline: Instant) -> (Timer, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let timer = Timer::new(deadline, TimerMode::OneShot, {
+            let count = Arc::clone(&count);
+            Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        (timer, count)
+    }
+
+    /// Waits until the given instant.
+    fn wait_until(deadline: Instant) {
+        assert!(wait::until(TIMEOUT, || Instant::now() >= deadline));
+    }
+
+    #[test_case]
+    fn default_mode_is_one_shot() {
+        assert_eq!(TimerMode::default(), TimerMode::OneShot);
+    }
+
+    #[test_case]
+    fn dummy_guard_is_inactive() {
+        assert!(!TimerGuard::dummy().is_active());
+    }
+
+    #[test_case]
+    fn new_guard_is_active_and_shared_by_its_clones() {
+        let guard = TimerGuard::default();
+        let clone = guard.clone();
+        assert!(guard.is_active() && clone.is_active());
+        clone.cancel();
+        assert!(
+            !guard.is_active(),
+            "Cancelling a clone did not cancel the timer"
+        );
+    }
+
+    #[test_case]
+    fn dropping_any_guard_cancels_the_timer() {
+        let guard = TimerGuard::default();
+        drop(guard.clone());
+        assert!(!guard.is_active());
+    }
+
+    #[test_case]
+    fn ignored_guard_keeps_the_timer_active() {
+        let guard = TimerGuard::default();
+        guard.clone().ignore();
+        assert!(guard.is_active());
+    }
+
+    #[test_case]
+    fn rearmed_guard_is_active_again() {
+        let mut guard = TimerGuard::default();
+        guard.cancel();
+        guard.rearm();
+        assert!(guard.is_active());
+    }
+
+    #[test_case]
+    fn timer_expires_at_its_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let (timer, _) = counting_timer(deadline);
+        assert!(timer.active());
+        assert_eq!(timer.expired(), Instant::now() >= deadline);
+        wait_until(deadline);
+        assert!(timer.expired(), "Timer not expired at its deadline");
+    }
+
+    #[test_case]
+    fn manager_runs_the_callback_once_after_the_deadline() {
+        let manager = TimerManager::new();
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let (timer, count) = counting_timer(deadline);
+        let guard = manager.register_timer(timer);
+        assert!(guard.is_active());
+
+        manager.handle_expired_timers();
+        if Instant::now() < deadline {
+            assert_eq!(
+                count.load(Ordering::SeqCst),
+                0,
+                "Callback ran before the deadline"
+            );
+        }
+
+        wait_until(deadline);
+        manager.handle_expired_timers();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        manager.handle_expired_timers();
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "A one-shot timer ran twice"
+        );
+        assert!(
+            !guard.is_active(),
+            "The guard of a completed timer is active"
+        );
+    }
+
+    #[test_case]
+    fn manager_never_runs_a_cancelled_timer() {
+        let manager = TimerManager::new();
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let (timer, count) = counting_timer(deadline);
+        drop(manager.register_timer(timer));
+        wait_until(deadline);
+        manager.handle_expired_timers();
+        assert_eq!(count.load(Ordering::SeqCst), 0, "A cancelled timer ran");
+    }
+
+    #[test_case]
+    fn manager_never_runs_a_timer_cancelled_after_its_deadline() {
+        let manager = TimerManager::new();
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let (timer, count) = counting_timer(deadline);
+        let guard = manager.register_timer(timer);
+        wait_until(deadline);
+        drop(guard);
+        manager.handle_expired_timers();
+        assert_eq!(count.load(Ordering::SeqCst), 0, "A cancelled timer ran");
+    }
+
+    #[test_case]
+    fn manager_runs_an_expired_timer_when_registered() {
+        let manager = TimerManager::new();
+        let (timer, count) = counting_timer(Instant::now());
+        let guard = manager.register_timer(timer);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "Expired timer not run immediately"
+        );
+        assert!(
+            !guard.is_active(),
+            "The guard of an expired one-shot timer is active"
+        );
+        manager.handle_expired_timers();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    /// What the callback of a timer observes the first time it runs: its
+    /// lateness and the number of missed periods.
+    type Observation = Arc<Spinlock<Option<(Duration, u64)>>>;
+
+    /// Creates a periodic timer recording what its callback observes the first
+    /// time it runs.
+    fn observing_periodic_timer(deadline: Instant, period: Duration) -> (Timer, Observation) {
+        let seen = Arc::new(Spinlock::new(None));
+        let timer = Timer::new(deadline, TimerMode::Periodic(period), {
+            let seen = Arc::clone(&seen);
+            Box::new(move |timer: &mut Timer| {
+                seen.lock()
+                    .get_or_insert((timer.lateness(), timer.missed_periods()));
+            })
+        });
+        (timer, seen)
+    }
+
+    #[test_case]
+    fn expired_periodic_timer_is_not_run_when_registered() {
+        let manager = TimerManager::new();
+        let (timer, seen) = observing_periodic_timer(Instant::now(), Duration::from_millis(10));
+        let guard = manager.register_timer(timer);
+        assert!(
+            seen.lock().is_none(),
+            "An expired periodic timer ran when registered"
+        );
+        assert!(guard.is_active());
+        manager.handle_expired_timers();
+        assert!(
+            seen.lock().is_some(),
+            "An expired periodic timer did not run"
+        );
+    }
+
+    #[test_case]
+    fn periodic_callback_knows_how_late_it_runs() {
+        // The timer is handled 25 ms after its deadline, with a period of
+        // 10 ms: two whole periods elapsed after the deadline.
+        let manager = TimerManager::new();
+        let period = Duration::from_millis(10);
+        let deadline = Instant::now() + period;
+        let (timer, seen) = observing_periodic_timer(deadline, period);
+        let guard = manager.register_timer(timer);
+        wait_until(deadline + Duration::from_millis(25));
+        manager.handle_expired_timers();
+        drop(guard);
+
+        let (lateness, missed) = seen.lock().expect("The timer did not run");
+        assert!(
+            lateness >= Duration::from_millis(25),
+            "Lateness of {lateness:?}"
+        );
+        let expected = lateness.as_nanos() / period.as_nanos();
+        assert_eq!(
+            missed, expected,
+            "Missed periods for a lateness of {lateness:?}"
+        );
+        assert!(missed >= 2);
+    }
+
+    #[test_case]
+    fn on_time_periodic_callback_missed_no_period() {
+        let manager = TimerManager::new();
+        let period = Duration::from_millis(100);
+        let deadline = Instant::now() + Duration::from_millis(5);
+        let (timer, seen) = observing_periodic_timer(deadline, period);
+        let guard = manager.register_timer(timer);
+        wait_until(deadline);
+        manager.handle_expired_timers();
+        drop(guard);
+        let (lateness, missed) = seen.lock().expect("The timer did not run");
+        assert!(lateness < period);
+        assert_eq!(missed, 0);
+    }
+
+    #[test_case]
+    fn too_short_period_is_raised_to_the_minimum() {
+        // A period of 1 ns must neither panic nor be used as is: the missed
+        // periods are counted with the minimum period.
+        let manager = TimerManager::new();
+        let deadline = Instant::now();
+        let (timer, seen) = observing_periodic_timer(deadline, Duration::from_nanos(1));
+        let guard = manager.register_timer(timer);
+        wait_until(deadline + Duration::from_millis(5));
+        manager.handle_expired_timers();
+        drop(guard);
+        let (lateness, missed) = seen.lock().expect("The timer did not run");
+        assert_eq!(missed, lateness.as_nanos() / Timer::MIN_PERIOD.as_nanos());
+    }
+
+    #[test_case]
+    fn one_shot_callback_missed_no_period() {
+        let manager = TimerManager::new();
+        let missed = Arc::new(AtomicU64::new(u64::MAX));
+        let deadline = Instant::now() + Duration::from_millis(5);
+        let timer = Timer::new(deadline, TimerMode::OneShot, {
+            let missed = Arc::clone(&missed);
+            Box::new(move |timer: &mut Timer| {
+                missed.store(timer.missed_periods(), Ordering::SeqCst);
+            })
+        });
+        let _guard = manager.register_timer(timer);
+        wait_until(deadline + Duration::from_millis(20));
+        manager.handle_expired_timers();
+        assert_eq!(missed.load(Ordering::SeqCst), 0);
+    }
+
+    #[test_case]
+    fn manager_runs_all_the_expired_timers_and_only_them() {
+        let manager = TimerManager::new();
+        let start = Instant::now();
+        let timers: Vec<_> = (1..=10u64)
+            .map(|i| counting_timer(start + Duration::from_millis(20 * i)))
+            .map(|(timer, count)| (manager.register_timer(timer), count))
+            .collect();
+
+        let middle = start + Duration::from_millis(100);
+        wait_until(middle);
+        manager.handle_expired_timers();
+        let now = Instant::now();
+        for (i, (_, count)) in timers.iter().enumerate() {
+            let deadline = start + Duration::from_millis(20 * (i as u64 + 1));
+            let ran = count.load(Ordering::SeqCst);
+            if deadline <= middle {
+                assert_eq!(ran, 1, "Expired timer {} not run", i + 1);
+            } else if deadline > now {
+                assert_eq!(ran, 0, "Timer {} run before its deadline", i + 1);
+            }
+        }
+
+        wait_until(start + Duration::from_millis(200));
+        manager.handle_expired_timers();
+        assert!(
+            timers
+                .iter()
+                .all(|(_, count)| count.load(Ordering::SeqCst) == 1)
+        );
+    }
+
+    #[test_case]
+    fn one_shot_timer_fires_after_its_deadline() {
+        // The time of the callback is stored as an offset from `origin`, plus one
+        // so that zero means that the callback has not run yet.
+        let origin = Instant::now();
+        let fired_at = Arc::new(AtomicU64::new(0));
+        let delay = Duration::from_millis(20);
+        let guard = time::timer::schedule_at(origin + delay, {
+            let fired_at = Arc::clone(&fired_at);
+            move |_| fired_at.store(offset_since(origin) + 1, Ordering::SeqCst)
+        });
+
+        assert!(wait::until(TIMEOUT, || fired_at.load(Ordering::SeqCst) != 0));
+        let fired_at = Duration::from_nanos(fired_at.load(Ordering::SeqCst) - 1);
+        assert!(
+            fired_at >= delay,
+            "The timer fired after {} ms instead of {} ms",
+            fired_at.as_millis(),
+            delay.as_millis()
+        );
+        drop(guard);
+    }
+
+    #[test_case]
+    fn dropping_the_guard_cancels_the_timer() {
+        let fired = Arc::new(AtomicBool::new(false));
+        let guard = time::timer::schedule_in(Duration::from_millis(20), {
+            let fired = Arc::clone(&fired);
+            move |_| fired.store(true, Ordering::SeqCst)
+        });
+        drop(guard);
+        wait::for_duration(Duration::from_millis(60));
+        assert!(!fired.load(Ordering::SeqCst), "A cancelled timer fired");
+    }
+
+    #[test_case]
+    fn ignored_guard_does_not_cancel_the_timer() {
+        let fired = Arc::new(AtomicBool::new(false));
+        time::timer::schedule_in(Duration::from_millis(10), {
+            let fired = Arc::clone(&fired);
+            move |_| fired.store(true, Ordering::SeqCst)
+        })
+        .ignore();
+        assert!(wait::until(TIMEOUT, || fired.load(Ordering::SeqCst)));
+    }
+
+    #[test_case]
+    fn timer_in_the_past_fires_immediately() {
+        let fired = Arc::new(AtomicBool::new(false));
+        let guard = time::timer::schedule_at(Instant::now(), {
+            let fired = Arc::clone(&fired);
+            move |_| fired.store(true, Ordering::SeqCst)
+        });
+        assert!(
+            fired.load(Ordering::SeqCst),
+            "An expired timer was not run immediately"
+        );
+        assert!(
+            !guard.is_active(),
+            "The guard of an expired one-shot timer is active"
+        );
+    }
+
+    #[test_case]
+    fn rearmed_one_shot_timer_fires_again() {
+        let count = Arc::new(AtomicUsize::new(0));
+        time::timer::schedule_in(Duration::from_millis(5), {
+            let count = Arc::clone(&count);
+            move |timer| {
+                if count.fetch_add(1, Ordering::SeqCst) + 1 < 3 {
+                    timer.deadline += Duration::from_millis(5);
+                    timer.rearm();
+                }
+            }
+        })
+        .ignore();
+        assert!(wait::until(TIMEOUT, || count.load(Ordering::SeqCst) == 3));
+        wait::for_duration(Duration::from_millis(30));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            3,
+            "A one-shot timer fired once too many"
+        );
+    }
+
+    #[test_case]
+    fn timer_callback_runs_on_the_registering_cpu() {
+        for _ in 0..8 {
+            let ran_on = Arc::new(AtomicUsize::new(usize::MAX));
+            // Interrupts are disabled to prevent the thread from migrating to
+            // another processor between the identification and the registration.
+            let registered_on = irq::without(|| {
+                let ran_on = Arc::clone(&ran_on);
+                time::timer::schedule_in(Duration::from_millis(3), move |_| {
+                    ran_on.store(usize::from(smp::cpu_identifier()), Ordering::SeqCst);
+                })
+                .ignore();
+                usize::from(smp::cpu_identifier())
+            });
+            assert!(wait::until(TIMEOUT, || ran_on.load(Ordering::SeqCst) != usize::MAX));
+            assert_eq!(ran_on.load(Ordering::SeqCst), registered_on);
+        }
+    }
+
+    #[test_case]
+    fn periodic_timer_fires_once_per_period() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let period = Duration::from_millis(10);
+        let start = Instant::now();
+        let guard = time::timer::schedule_periodic(period, {
+            let count = Arc::clone(&count);
+            move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        wait::for_duration(Duration::from_millis(200));
+        let elapsed = start.elapsed();
+        let fired = count.load(Ordering::SeqCst);
+        drop(guard);
+
+        // The timer fires at `start + k * period` for k >= 1. Allow one tick of
+        // jitter on each side.
+        let expected = usize::try_from(elapsed.as_nanos() / period.as_nanos()).unwrap();
+        assert!(
+            fired + 1 >= expected && fired <= expected + 1,
+            "Periodic timer fired {fired} times in {} ms, expected about {expected}",
+            elapsed.as_millis()
+        );
+    }
+
+    #[test_case]
+    fn periodic_timer_stops_when_cancelled() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let guard = time::timer::schedule_periodic(Duration::from_millis(5), {
+            let count = Arc::clone(&count);
+            move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        assert!(wait::until(TIMEOUT, || count.load(Ordering::SeqCst) >= 3));
+        drop(guard);
+        // A callback may be running on another processor while the guard is
+        // dropped: allow it to complete.
+        wait::for_duration(Duration::from_millis(10));
+        let after_cancel = count.load(Ordering::SeqCst);
+        wait::for_duration(Duration::from_millis(50));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            after_cancel,
+            "A cancelled timer still fires"
+        );
+    }
+
+    #[test_case]
+    fn periodic_timer_cancelled_from_its_callback_stops() {
+        // The guard is stored where the callback can reach it, and the callback
+        // drops it (cancelling its own timer) the third time it runs.
+        static GUARD: Spinlock<Option<TimerGuard>> = Spinlock::new(None);
+        let count = Arc::new(AtomicUsize::new(0));
+
+        irq::without(|| {
+            let guard = time::timer::schedule_periodic(Duration::from_millis(5), {
+                let count = Arc::clone(&count);
+                move |_| {
+                    if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                        drop(GUARD.lock().take());
+                    }
+                }
+            });
+            *GUARD.lock() = Some(guard);
+        });
+
+        assert!(wait::until(TIMEOUT, || count.load(Ordering::SeqCst) >= 3));
+        wait::for_duration(Duration::from_millis(50));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            3,
+            "A periodic timer cancelled by its own callback kept firing"
+        );
+    }
+}

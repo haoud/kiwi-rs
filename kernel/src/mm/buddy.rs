@@ -666,3 +666,328 @@ fn get_free_list(order: Order) -> &'static Spinlock<FreeList> {
     // accessing the `BUCKETS` array for a (very) small performance gain.
     unsafe { BUCKETS.get_unchecked(usize::from(order)) }
 }
+
+/// Tests of the buddy allocator.
+///
+/// The expected behaviors come from the classic definition of a binary buddy
+/// allocator (Knuth, The Art of Computer Programming, vol. 1, §2.5): a block
+/// of order `n` contains `2^n` pages and is aligned on its own size, the order
+/// used for `p` pages is the smallest `n` such that `2^n >= p`, blocks never
+/// overlap, and freeing every allocated block gives back all the memory that
+/// was free before. The free lists are doubly linked lists: pushing and
+/// popping work at the head (LIFO), and any node can be removed in O(1).
+///
+/// The allocations are made on the real memory map of the test machine (128
+/// MiB of memory), and the free memory is checked with the page metadata.
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, vec::Vec};
+    use core::{iter::Step, ptr::NonNull};
+
+    use super::{AllocationFlags, BUCKET_COUNT, FreeList, FreeListNode, Order};
+    use crate::{
+        arch::{
+            addr::{AllMemory, PAGE_SIZE, Physical},
+            page,
+        },
+        mm::page::{Count, metadata},
+    };
+
+    /// The reference definition of the order of an allocation of `pages` pages.
+    fn reference_order(pages: usize) -> u8 {
+        let mut order = 0;
+        while (1usize << order) < pages {
+            order += 1;
+        }
+        order
+    }
+
+    #[test_case]
+    fn block_of_order_n_contains_2_power_n_pages() {
+        for n in 0..=u8::from(Order::MAX) {
+            let order = Order::new(n);
+            assert_eq!(order.pages(), Count(1 << n));
+            assert_eq!(order.size(), (1 << n) * PAGE_SIZE);
+        }
+    }
+
+    #[test_case]
+    fn nearest_order_is_the_ceiling_of_the_logarithm() {
+        for pages in 0..5000 {
+            assert_eq!(
+                Order::nearest_order(Count(pages)),
+                reference_order(pages),
+                "Wrong order for {pages} pages"
+            );
+        }
+        assert_eq!(Order::nearest_order(Count(usize::MAX)), 64);
+    }
+
+    #[test_case]
+    fn nearest_order_within_the_supported_range() {
+        let largest = Order::MAX.pages().0;
+        assert_eq!(Order::try_nearest(Count(largest)), Some(Order::MAX));
+        assert_eq!(Order::try_nearest(Count(largest + 1)), None);
+        assert_eq!(Order::nearest(Count(3)), Order::new(2));
+    }
+
+    crate::should_panic!(nearest_order_above_the_maximum_panics, {
+        let _ = Order::nearest(Count(Order::MAX.pages().0 + 1));
+    });
+
+    #[test_case]
+    fn orders_are_bounded() {
+        assert_eq!(Order::try_new(u8::from(Order::MAX)), Some(Order::MAX));
+        assert_eq!(Order::try_new(u8::from(Order::MAX) + 1), None);
+        assert_eq!(BUCKET_COUNT, usize::from(Order::MAX) + 1);
+        assert!(Order::MAX.is_last());
+        assert!(!Order::new(0).is_last());
+    }
+
+    crate::should_panic!(order_above_the_maximum_panics, {
+        let _ = Order::new(u8::from(Order::MAX) + 1);
+    });
+
+    #[test_case]
+    fn next_and_previous_orders() {
+        assert_eq!(Order::new(3).next(), Order::new(4));
+        assert_eq!(Order::new(3).prev(), Order::new(2));
+        assert_eq!(Order::new(3).next().prev(), Order::new(3));
+    }
+
+    crate::should_panic!(order_before_zero_panics, {
+        let _ = Order::new(0).prev();
+    });
+
+    crate::should_panic!(order_after_the_maximum_panics, {
+        let _ = Order::MAX.next();
+    });
+
+    #[test_case]
+    fn orders_can_be_iterated() {
+        let orders: Vec<u8> = (Order::new(2)..Order::new(5)).map(u8::from).collect();
+        assert_eq!(orders, [2, 3, 4]);
+        assert_eq!((Order::new(0)..=Order::MAX).count(), BUCKET_COUNT);
+        assert_eq!(Step::forward_checked(Order::MAX, 1), None);
+        assert_eq!(Step::backward_checked(Order::new(0), 1), None);
+        assert_eq!(Step::forward_checked(Order::new(0), 300), None);
+    }
+
+    /// Creates a node on the heap (it is never freed).
+    fn node(order: u8) -> NonNull<FreeListNode> {
+        NonNull::from(Box::leak(Box::new(FreeListNode::new(Order::new(order)))))
+    }
+
+    /// Pops all the nodes of a list.
+    fn pop_all(list: &mut FreeList) -> Vec<NonNull<FreeListNode>> {
+        core::iter::from_fn(|| list.pop()).collect()
+    }
+
+    #[test_case]
+    fn empty_free_list() {
+        assert!(FreeList::empty().pop().is_none());
+    }
+
+    #[test_case]
+    fn free_list_is_last_in_first_out() {
+        let mut list = FreeList::empty();
+        let nodes = [node(0), node(0), node(0)];
+        // SAFETY: The nodes are valid, and only owned by the list.
+        nodes.iter().for_each(|&node| unsafe { list.push(node) });
+        assert_eq!(pop_all(&mut list), [nodes[2], nodes[1], nodes[0]]);
+        assert!(list.pop().is_none());
+    }
+
+    #[test_case]
+    fn any_node_can_be_removed_from_a_free_list() {
+        for removed in 0..4 {
+            let mut list = FreeList::empty();
+            let nodes = [node(1), node(1), node(1), node(1)];
+            // SAFETY: The nodes are valid, and only owned by the list.
+            unsafe {
+                for &node in &nodes {
+                    list.push(node);
+                }
+                list.remove(nodes[removed].as_ptr().as_mut().unwrap());
+            }
+            let expected: Vec<_> = nodes
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&n| n != nodes[removed])
+                .collect();
+            assert_eq!(
+                pop_all(&mut list),
+                expected,
+                "After removing node {removed}"
+            );
+        }
+    }
+
+    #[test_case]
+    fn removed_node_can_be_pushed_again() {
+        let mut list = FreeList::empty();
+        let (a, b) = (node(2), node(2));
+        // SAFETY: The nodes are valid, and only owned by the list.
+        unsafe {
+            list.push(a);
+            list.push(b);
+            list.remove(a.as_ptr().as_mut().unwrap());
+            list.push(a);
+        }
+        assert_eq!(pop_all(&mut list), [a, b]);
+    }
+
+    /// Returns the number of free pages according to the page metadata.
+    fn free_pages() -> Count {
+        metadata().statistics().free
+    }
+
+    /// Returns the range of physical addresses of a block.
+    fn block(physical: Physical<AllMemory>, order: Order) -> core::ops::Range<usize> {
+        physical.as_usize()..physical.as_usize() + order.size()
+    }
+
+    #[test_case]
+    fn buddy_blocks_are_aligned_on_their_size() {
+        for order in 0..=8 {
+            let order = Order::new(order);
+            let physical = super::allocate(order, AllocationFlags::KERNEL)
+                .expect("Not enough memory for a small block");
+            assert!(
+                physical.is_aligned(order.size()),
+                "Block of order {} at {physical} is not aligned on {} bytes",
+                u8::from(order),
+                order.size()
+            );
+            super::free(physical);
+        }
+    }
+
+    #[test_case]
+    fn buddy_blocks_do_not_overlap() {
+        let mut blocks = Vec::new();
+        for i in 0..64 {
+            let order = Order::new(i % 4);
+            let physical = super::allocate(order, AllocationFlags::KERNEL).expect("Out of memory");
+            blocks.push((physical, order));
+        }
+
+        for (i, &(a, order_a)) in blocks.iter().enumerate() {
+            for &(b, order_b) in &blocks[i + 1..] {
+                let (a, b) = (block(a, order_a), block(b, order_b));
+                assert!(
+                    a.end <= b.start || b.end <= a.start,
+                    "Blocks {a:#x?} and {b:#x?} overlap"
+                );
+            }
+        }
+        for (physical, _) in blocks {
+            super::free(physical);
+        }
+    }
+
+    #[test_case]
+    fn buddy_allocation_is_accounted() {
+        let order = Order::new(3);
+        let before = metadata().statistics();
+        let physical = super::allocate(order, AllocationFlags::KERNEL).expect("Out of memory");
+        let during = metadata().statistics();
+        super::free(physical);
+        let after = metadata().statistics();
+
+        assert_eq!(during.free, before.free - order.pages());
+        assert_eq!(during.kernel, before.kernel + order.pages());
+        assert_eq!(after.free, before.free);
+        assert_eq!(after.kernel, before.kernel);
+    }
+
+    #[test_case]
+    fn buddy_free_gives_back_all_the_memory() {
+        let before = free_pages();
+
+        // Allocate blocks of various orders, then free them in a different order
+        // than the allocation order to exercise the coalescing of the buddies.
+        let mut blocks: Vec<_> = (0..48usize)
+            .map(|i| Order::new(u8::try_from(i * 7 % 6).unwrap()))
+            .map(|order| super::allocate(order, AllocationFlags::KERNEL))
+            .map(|block| block.expect("Out of memory"))
+            .collect();
+        let mut i = 0;
+        while !blocks.is_empty() {
+            i = (i + 5) % blocks.len();
+            super::free(blocks.swap_remove(i));
+        }
+
+        assert_eq!(free_pages(), before, "Memory leaked by the buddy allocator");
+
+        // The free memory must be coalesced again: a large block must still be
+        // available after many small allocations.
+        let large = super::allocate(Order::new(10), AllocationFlags::KERNEL);
+        assert!(large.is_some(), "The free blocks were not coalesced");
+        super::free(large.unwrap());
+    }
+
+    #[test_case]
+    fn buddy_memory_is_usable_and_isolated() {
+        let order = Order::new(1);
+        let a = super::allocate(order, AllocationFlags::KERNEL).expect("Out of memory");
+        let b = super::allocate(order, AllocationFlags::KERNEL).expect("Out of memory");
+        let words = order.size() / 8;
+
+        let pointer = |physical| page::translate(physical).unwrap().as_mut_ptr::<u64>();
+        let (pa, pb) = (pointer(a), pointer(b));
+        for i in 0..words {
+            // SAFETY: Both blocks are allocated, mapped in the HHDM and contain
+            // `words` 64-bit words.
+            unsafe {
+                pa.add(i).write_volatile(0xAAAA_0000_0000_0000 | i as u64);
+                pb.add(i).write_volatile(0x5555_0000_0000_0000 | i as u64);
+            }
+        }
+        for i in 0..words {
+            // SAFETY: See above.
+            unsafe {
+                assert_eq!(pa.add(i).read_volatile(), 0xAAAA_0000_0000_0000 | i as u64);
+                assert_eq!(pb.add(i).read_volatile(), 0x5555_0000_0000_0000 | i as u64);
+            }
+        }
+        super::free(a);
+        super::free(b);
+    }
+
+    #[test_case]
+    fn buddy_largest_order_can_be_allocated() {
+        // The test machine has 128 MiB of memory, so at least one free block of
+        // the largest order (16 MiB) must exist after the boot.
+        let physical = super::allocate(Order::MAX, AllocationFlags::KERNEL)
+            .expect("No block of the largest order");
+        assert!(physical.is_aligned(Order::MAX.size()));
+        super::free(physical);
+    }
+
+    #[test_case]
+    fn buddy_exhaustion_returns_none_then_recovers() {
+        let before = free_pages();
+
+        // Exhaust the memory with blocks of 64 KiB, then with single pages. The
+        // allocator must report the exhaustion instead of returning a block that
+        // is already used.
+        let mut blocks = Vec::with_capacity(before.0);
+        while let Some(physical) = super::allocate(Order::new(4), AllocationFlags::KERNEL) {
+            blocks.push(physical);
+        }
+        while let Some(physical) = super::allocate(Order::new(0), AllocationFlags::KERNEL) {
+            blocks.push(physical);
+        }
+        assert_eq!(
+            free_pages(),
+            Count(0),
+            "Free pages remain after the exhaustion"
+        );
+        assert!(super::allocate(Order::new(0), AllocationFlags::KERNEL).is_none());
+
+        blocks.into_iter().for_each(super::free);
+        assert_eq!(free_pages(), before, "Memory leaked after the exhaustion");
+    }
+}

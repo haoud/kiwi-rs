@@ -177,3 +177,166 @@ impl fmt::Write for Scrollback {
         Ok(())
     }
 }
+
+/// Tests of [`Scrollback`], the bounded output of the console.
+///
+/// Expected behaviors, from the documentation of the type: lines longer than
+/// the width are wrapped, at most `capacity` lines are kept (the oldest ones
+/// are forgotten), a tabulation moves to the next multiple of 8 columns, line
+/// feeds start a new line and other control characters are ignored.
+#[cfg(test)]
+mod tests {
+    use ratatui::style::Color;
+
+    use super::Scrollback;
+
+    fn text(scrollback: &Scrollback) -> Vec<String> {
+        (0..scrollback.len())
+            .map(|i| scrollback.line(i).unwrap().iter().map(|c| c.ch).collect())
+            .collect()
+    }
+
+    fn write(scrollback: &mut Scrollback, s: &str) {
+        use core::fmt::Write;
+        scrollback.write_str(s).unwrap();
+    }
+
+    #[test]
+    fn new_scrollback_is_empty() {
+        let scrollback = Scrollback::new(80, 10);
+        assert!(scrollback.is_empty());
+        assert_eq!(scrollback.len(), 0);
+        assert!(scrollback.line(0).is_none());
+    }
+
+    #[test]
+    fn lines_are_split_on_line_feeds() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "hello\nworld\n");
+        assert_eq!(text(&scrollback), ["hello", "world"]);
+        write(&mut scrollback, "again");
+        assert_eq!(text(&scrollback), ["hello", "world", "again"]);
+    }
+
+    #[test]
+    fn empty_lines_are_kept() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "a\n\nb");
+        assert_eq!(text(&scrollback), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn long_lines_are_wrapped_at_the_width() {
+        let mut scrollback = Scrollback::new(4, 10);
+        write(&mut scrollback, "abcdefghij");
+        assert_eq!(text(&scrollback), ["abcd", "efgh", "ij"]);
+        assert!((0..scrollback.len()).all(|i| scrollback.line(i).unwrap().len() <= 4));
+    }
+
+    #[test]
+    fn line_of_exactly_the_width_does_not_add_an_empty_line() {
+        let mut scrollback = Scrollback::new(4, 10);
+        write(&mut scrollback, "abcd\nef");
+        assert_eq!(text(&scrollback), ["abcd", "ef"]);
+    }
+
+    #[test]
+    fn at_most_capacity_lines_are_kept() {
+        for (input, expected) in [
+            ("1\n2\n3\n4\n", vec!["3", "4"]),
+            ("1\n2\n3\n4", vec!["3", "4"]),
+            ("1\n2\n3", vec!["2", "3"]),
+        ] {
+            let mut scrollback = Scrollback::new(80, 2);
+            write(&mut scrollback, input);
+            assert_eq!(text(&scrollback), expected, "After writing {input:?}");
+            assert!(scrollback.len() <= 2);
+        }
+    }
+
+    #[test]
+    fn wrapped_lines_count_in_the_capacity() {
+        let mut scrollback = Scrollback::new(2, 3);
+        write(&mut scrollback, "abcdefgh\n");
+        assert_eq!(text(&scrollback), ["cd", "ef", "gh"]);
+    }
+
+    #[test]
+    fn tabulations_move_to_the_next_multiple_of_eight() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "\tx\nabc\tx\nabcdefgh\tx");
+        assert_eq!(
+            text(&scrollback),
+            [
+                format!("{}x", " ".repeat(8)),
+                format!("abc{}x", " ".repeat(5)),
+                format!("abcdefgh{}x", " ".repeat(8)),
+            ]
+        );
+    }
+
+    #[test]
+    fn control_characters_are_ignored() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "a\u{7}b\rc\u{1B}d\u{0}");
+        assert_eq!(text(&scrollback), ["abcd"]);
+    }
+
+    #[test]
+    fn finish_line_ends_only_a_non_empty_line() {
+        let mut scrollback = Scrollback::new(80, 10);
+        scrollback.finish_line();
+        assert!(scrollback.is_empty());
+        write(&mut scrollback, "a");
+        scrollback.finish_line();
+        scrollback.finish_line();
+        write(&mut scrollback, "b");
+        assert_eq!(text(&scrollback), ["a", "b"]);
+    }
+
+    #[test]
+    fn clear_removes_all_the_lines() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "a\nb\nc");
+        scrollback.clear();
+        assert!(scrollback.is_empty());
+        write(&mut scrollback, "d");
+        assert_eq!(text(&scrollback), ["d"]);
+    }
+
+    #[test]
+    fn characters_keep_the_style_they_were_written_with() {
+        let mut scrollback = Scrollback::new(80, 10);
+        write(&mut scrollback, "a");
+        scrollback.set_color(Color::Red);
+        write(&mut scrollback, "b");
+        scrollback.write_bold(Color::Green, format_args!("c"));
+        write(&mut scrollback, "d");
+        scrollback.reset_style();
+        write(&mut scrollback, "e");
+
+        let line = scrollback.line(0).unwrap();
+        assert_eq!(line[1].fg, Color::Red);
+        assert!(!line[1].bold);
+        assert_eq!(line[2].fg, Color::Green);
+        assert!(line[2].bold);
+        assert_eq!(
+            line[3].fg,
+            Color::Red,
+            "write_bold did not restore the color"
+        );
+        assert!(!line[3].bold, "write_bold did not restore the weight");
+        assert_eq!(
+            line[4].fg, line[0].fg,
+            "reset_style did not restore the default color"
+        );
+    }
+
+    #[test]
+    fn degenerate_sizes_are_usable() {
+        let mut scrollback = Scrollback::new(0, 0);
+        write(&mut scrollback, "abc");
+        assert!(!scrollback.is_empty());
+        assert!((0..scrollback.len()).all(|i| !scrollback.line(i).unwrap().is_empty()));
+    }
+}

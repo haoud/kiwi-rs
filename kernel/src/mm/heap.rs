@@ -93,3 +93,65 @@ pub fn statistics() -> HeapStatistics {
         used: heap.used(),
     }
 }
+
+/// Tests of the kernel heap, which must follow the contract of
+/// `core::alloc::GlobalAlloc`: allocations are usable, aligned as requested,
+/// given back when freed, and an allocation that cannot be satisfied returns a
+/// null pointer.
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+    use core::alloc::Layout;
+
+    use crate::arch::addr::PAGE_SIZE;
+
+    #[test_case]
+    fn heap_allocations_are_usable() {
+        let before = super::statistics();
+        {
+            let mut numbers: Vec<u64> = (0..10_000).collect();
+            for n in &mut numbers {
+                *n *= 3;
+            }
+            assert_eq!(numbers.iter().sum::<u64>(), 3 * 9_999 * 10_000 / 2);
+
+            // Built directly on the heap: a kernel stack is too small for it.
+            let large = alloc::vec![0x5Au8; 1 << 20].into_boxed_slice();
+            assert!(large.iter().all(|&b| b == 0x5A));
+            assert!(super::statistics().used >= before.used + (1 << 20));
+        }
+        assert_eq!(super::statistics().used, before.used, "Heap memory leaked");
+    }
+
+    #[test_case]
+    fn heap_allocations_honour_the_alignment() {
+        for align in [1, 8, 16, 64, 256, PAGE_SIZE] {
+            let layout = Layout::from_size_align(24, align).unwrap();
+            // SAFETY: The layout has a non-zero size.
+            let pointer = unsafe { alloc::alloc::alloc(layout) };
+            assert!(!pointer.is_null());
+            assert_eq!(
+                pointer.addr() % align,
+                0,
+                "Alignment of {align} bytes not honoured"
+            );
+            // SAFETY: The pointer was allocated with the same layout.
+            unsafe { alloc::alloc::dealloc(pointer, layout) };
+        }
+    }
+
+    #[test_case]
+    fn heap_reports_exhaustion_with_a_null_pointer() {
+        let size = super::statistics().size * 2;
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        // The pointer escapes through `black_box`, otherwise the compiler is
+        // allowed to remove the allocation and to assume that it succeeded.
+        // SAFETY: The layout has a non-zero size.
+        let pointer = core::hint::black_box(unsafe { alloc::alloc::alloc(layout) });
+        if !pointer.is_null() {
+            // SAFETY: The pointer was allocated with the same layout.
+            unsafe { alloc::alloc::dealloc(pointer, layout) };
+            panic!("An allocation larger than the heap succeeded");
+        }
+    }
+}

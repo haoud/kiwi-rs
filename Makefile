@@ -23,6 +23,32 @@ build-debug: build-user
 run-debug: build-user
 	cd kernel && cargo run --release --features debug-console
 
+# The toolchain of the kernel, also used to test the console crate on the host
+TOOLCHAIN := $(shell sed -n 's/^channel = "\(.*\)"/\1/p' kernel/rust-toolchain.toml)
+
+# Run all the tests, even if some of them fail
+test:
+	@status=0; \
+	$(MAKE) test-console || status=1; \
+	$(MAKE) test-kernel || status=1; \
+	exit $$status
+
+# Run the tests of the kernel in QEMU: unit tests (in the source files) and
+# integration tests (kernel/tests), without optimizations and with the overflow
+# checks and the debug assertions enabled
+test-kernel:
+	cd kernel && cargo test --no-fail-fast
+
+# Run the tests of the kernel in QEMU, with the optimizations of the kernel
+test-kernel-release:
+	cd kernel && cargo test --release --no-fail-fast
+
+# Run the tests of the console crate on the host. They are run from the root
+# of the repository so that the configuration of the kernel (target and
+# build-std) does not apply.
+test-console:
+	cargo +$(TOOLCHAIN) test --manifest-path kernel/crates/console/Cargo.toml
+
 # Clean the intermediate build files
 clean:
 	cd kernel && cargo clean

@@ -216,13 +216,20 @@ Run the kernel with the debug console:
 make run-debug
 ```
 
-| Command            | Description                                          |
-| ------------------ | ---------------------------------------------------- |
-| `make build`       | Build the kernel and the userland programs           |
-| `make run`         | Build the ISO image and run it in QEMU               |
-| `make build-debug` | Build the kernel with the debug console              |
-| `make run-debug`   | Build and run the kernel with the debug console      |
-| `make clean`       | Remove the build files                               |
+Run the tests (unit and integration tests of the kernel in QEMU, and the tests
+of the debug console on the host):
+```sh
+make test
+```
+
+| Command            | Description                                                    |
+| ------------------ | -------------------------------------------------------------- |
+| `make build`       | Build the kernel and the userland programs                     |
+| `make run`         | Build the ISO image and run it in QEMU                         |
+| `make build-debug` | Build the kernel with the debug console                        |
+| `make run-debug`   | Build and run the kernel with the debug console                |
+| `make test`        | Run all the tests (see [kernel/tests](kernel/tests/README.md)) |
+| `make clean`       | Remove the build files                                         |
 
 `make run` builds the ISO image in `bin/kiwi.iso`, then starts QEMU with 4
 CPUs and 128 MiB of memory. The kernel logs are written on the serial port,

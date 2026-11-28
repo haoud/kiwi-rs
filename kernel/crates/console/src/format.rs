@@ -121,3 +121,107 @@ impl<const N: usize> fmt::Write for Buffer<N> {
         Ok(())
     }
 }
+
+/// Tests of the formatting of sizes, ratios and durations without floating
+/// floating point arithmetic.
+///
+/// Expected values: sizes use the IEC binary prefixes (1 KiB = 1024 B) with
+/// one decimal truncated (never rounded up, so that a nearly full unit is not
+/// displayed as the next one), ratios are given in per mille, and uptimes are
+/// displayed as `[Dd ]HH:MM:SS`. The formatters honour the width and the
+/// alignment requested by the caller, like the formatters of `core`.
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use super::{Bytes, Percent, Uptime, permille};
+
+    #[test]
+    fn bytes_below_one_kibibyte() {
+        assert_eq!(Bytes(0).to_string(), "0 B");
+        assert_eq!(Bytes(1023).to_string(), "1023 B");
+    }
+
+    #[test]
+    fn bytes_use_binary_prefixes() {
+        assert_eq!(Bytes(1024).to_string(), "1.0 KiB");
+        assert_eq!(Bytes(1536).to_string(), "1.5 KiB");
+        assert_eq!(Bytes(1024 * 1024).to_string(), "1.0 MiB");
+        assert_eq!(Bytes(5 * 1024 * 1024 * 1024).to_string(), "5.0 GiB");
+        assert_eq!(Bytes(1 << 40).to_string(), "1.0 TiB");
+        assert_eq!(Bytes(1 << 50).to_string(), "1.0 PiB");
+    }
+
+    #[test]
+    fn bytes_decimal_is_truncated() {
+        assert_eq!(Bytes(1024 * 1024 - 1).to_string(), "1023.9 KiB");
+        assert_eq!(Bytes(2047).to_string(), "1.9 KiB");
+    }
+
+    #[test]
+    fn bytes_larger_than_a_pebibyte_stay_in_pebibytes() {
+        assert_eq!(Bytes(u64::MAX).to_string(), "16383.9 PiB");
+    }
+
+    #[test]
+    fn percent_from_per_mille() {
+        assert_eq!(Percent(0).to_string(), "0.0%");
+        assert_eq!(Percent(427).to_string(), "42.7%");
+        assert_eq!(Percent(1000).to_string(), "100.0%");
+    }
+
+    #[test]
+    fn per_mille_ratio() {
+        assert_eq!(permille(1, 2), 500);
+        assert_eq!(permille(1, 3), 333);
+        assert_eq!(permille(2, 3), 666, "Ratios are truncated");
+        assert_eq!(permille(0, 10), 0);
+        assert_eq!(permille(10, 10), 1000);
+        assert_eq!(permille(u64::MAX, u64::MAX), 1000);
+    }
+
+    #[test]
+    fn per_mille_of_nothing_is_zero() {
+        assert_eq!(permille(5, 0), 0);
+    }
+
+    #[test]
+    fn per_mille_is_capped_at_one_thousand() {
+        assert_eq!(permille(20, 10), 1000);
+    }
+
+    // The durations are written in seconds, the unit displayed by `Uptime`.
+    #[allow(clippy::duration_suboptimal_units)]
+    #[test]
+    fn uptime_format() {
+        assert_eq!(Uptime(Duration::ZERO).to_string(), "00:00:00");
+        assert_eq!(
+            Uptime(Duration::from_millis(59_999)).to_string(),
+            "00:00:59"
+        );
+        assert_eq!(
+            Uptime(Duration::from_secs(3_600 + 2 * 60 + 3)).to_string(),
+            "01:02:03"
+        );
+        assert_eq!(Uptime(Duration::from_secs(86_399)).to_string(), "23:59:59");
+        assert_eq!(
+            Uptime(Duration::from_secs(86_400)).to_string(),
+            "1d 00:00:00"
+        );
+        assert_eq!(
+            Uptime(Duration::from_secs(3 * 86_400 + 4 * 3_600)).to_string(),
+            "3d 04:00:00"
+        );
+    }
+
+    #[test]
+    fn formatters_honour_width_and_alignment() {
+        assert_eq!(format!("{:>9}", Bytes(1536)), "  1.5 KiB");
+        assert_eq!(format!("{:<9}|", Bytes(1)), "1 B      |");
+        assert_eq!(format!("{:^8}", Percent(5)), "  0.5%  ");
+        assert_eq!(
+            format!("{:>10}", Uptime(Duration::from_secs(1))),
+            "  00:00:01"
+        );
+    }
+}

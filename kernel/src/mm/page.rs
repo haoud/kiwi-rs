@@ -502,3 +502,147 @@ pub unsafe fn setup() {
 pub fn metadata() -> &'static MetadataTable {
     &PAGE_METADATA
 }
+
+/// Tests of the metadata of the physical pages (usage counters and page
+/// counts).
+///
+/// A usage counter counts the users of a page: a page is free again when its
+/// last user disposes of it. When the counter saturates, the page is pinned:
+/// it can no longer be freed, which leaks it but prevents a use-after-free.
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+
+    use super::{Count, Page, UsageMetadata};
+    use crate::{
+        arch::addr::{AllMemory, PAGE_SIZE, Physical},
+        mm::buddy::Order,
+    };
+
+    #[test_case]
+    fn new_usage_counters() {
+        let free = UsageMetadata::free(true);
+        assert!(free.is_kernel() && !free.is_user());
+        let used = UsageMetadata::used(false);
+        assert!(used.is_user() && !used.is_kernel());
+        assert!(!free.is_pinned() && !used.is_pinned());
+    }
+
+    #[test_case]
+    fn page_is_free_when_its_last_user_disposes_of_it() {
+        let mut usage = UsageMetadata::used(true);
+        usage.retain();
+        usage.retain();
+        assert!(!usage.dispose());
+        assert!(!usage.dispose());
+        assert!(usage.dispose(), "The last user did not free the page");
+    }
+
+    crate::should_panic!(disposing_of_an_unused_page_panics, {
+        let mut usage = UsageMetadata::free(true);
+        let _ = usage.dispose();
+    });
+
+    #[test_case]
+    fn saturated_counter_pins_the_page_forever() {
+        let mut usage = UsageMetadata::used(true);
+        for _ in 0..u16::MAX as usize + 10 {
+            usage.retain();
+        }
+        assert!(usage.is_pinned());
+        for _ in 0..u16::MAX as usize + 10 {
+            assert!(!usage.dispose(), "A pinned page was freed");
+        }
+        assert!(usage.is_pinned());
+    }
+
+    #[test_case]
+    fn page_counter_pinned_exactly_when_saturated() {
+        let mut usage = UsageMetadata::used(true);
+        for _ in 1..u16::MAX - 1 {
+            usage.retain();
+        }
+        assert!(!usage.is_pinned(), "Pinned one use before saturation");
+        usage.retain();
+        assert!(usage.is_pinned());
+    }
+
+    #[test_case]
+    fn only_used_pages_have_usage_metadata() {
+        let mut used = Page::Used {
+            usage: UsageMetadata::used(true),
+        };
+        assert!(used.usage().is_some());
+        used.usage_mut().unwrap().retain();
+
+        let head = Page::UsedBuddyBlockHead {
+            order: Order::new(2),
+            usage: UsageMetadata::used(false),
+        };
+        assert!(head.usage().is_some_and(UsageMetadata::is_user));
+
+        for page in [
+            Page::FreeBuddyBlockHead {
+                order: Order::new(0),
+            },
+            Page::BuddyBlockPage,
+            Page::Poisoned,
+            Page::Reserved,
+        ] {
+            assert!(page.usage().is_none());
+        }
+    }
+
+    #[test_case]
+    fn change_state_replaces_the_page() {
+        let mut page = Page::Poisoned;
+        page.change_state(Page::Reserved);
+        assert!(matches!(page, Page::Reserved));
+    }
+
+    #[test_case]
+    fn page_counts_round_up_partial_pages() {
+        assert_eq!(Count::from_bytes(0), Count(0));
+        assert_eq!(Count::from_bytes(1), Count(1));
+        assert_eq!(Count::from_bytes(PAGE_SIZE), Count(1));
+        assert_eq!(Count::from_bytes(PAGE_SIZE + 1), Count(2));
+        let range = Physical::<AllMemory>::new(0x1000)..Physical::<AllMemory>::new(0x3001);
+        assert_eq!(Count::from_range(range), Count(3));
+    }
+
+    #[test_case]
+    fn page_counts_convert_to_binary_units() {
+        let count = Count::from_pages(3 * 256 * 1024 + 300);
+        assert_eq!(count.to_bytes(), count.0 * PAGE_SIZE);
+        assert_eq!(Count(1).to_kibibytes(), 4);
+        assert_eq!(Count(256).to_mebibytes(), 1);
+        assert_eq!(Count(255).to_mebibytes(), 0);
+        assert_eq!(count.to_gibibytes(), 3);
+    }
+
+    #[test_case]
+    fn page_count_arithmetic() {
+        let mut count = Count(10) + Count(5) + 1;
+        assert_eq!(count, Count(16));
+        count -= 6;
+        count += Count(2);
+        count -= Count(2);
+        count += 1;
+        assert_eq!(count - Count(1) - 10, Count(0));
+        assert_eq!(Count::from(7), Count(7));
+        assert_eq!(format!("{}", Count(42)), "42");
+    }
+
+    #[test_case]
+    fn page_statistics_are_consistent() {
+        let stats = super::metadata().statistics();
+        assert!(stats.total.0 > 0, "No physical page at all");
+        assert!(stats.free.0 > 0, "No free physical page after the boot");
+        let accounted = stats.free.0 + stats.kernel.0 + stats.reserved.0 + stats.poisoned.0;
+        assert!(
+            accounted <= stats.total.0,
+            "More pages accounted ({accounted}) than existing ({})",
+            stats.total.0
+        );
+    }
+}
