@@ -86,16 +86,35 @@ impl Timer {
     /// the timer has expired or is still active.
     pub fn run_callback(mut self) {
         if let Some(mut callback) = self.callback.take() {
-            if self.guard.is_active() {
-                self.guard.cancel();
-                (callback)(&mut self);
+            if !self.guard.is_active() {
+                return;
+            }
 
-                if let TimerMode::Periodic(period) = self.mode {
-                    self.guard.rearm();
+            if let TimerMode::Periodic(period) = self.mode {
+                // A periodic timer stays active while its callback runs, so
+                // that the callback (or anyone else) can cancel it by dropping
+                // one of its guards: it is only registered again if it is
+                // still active afterwards.
+                (callback)(&mut self);
+                if self.guard.is_active() {
+                    // Keep the original phase, but skip the periods that were
+                    // missed (e.g. if the timer interrupts were delayed), to
+                    // avoid running the callback again immediately for each
+                    // of them.
+                    let now = Instant::now();
                     self.deadline += period;
+                    if self.deadline <= now && period > Duration::ZERO {
+                        let late = now.duration_since(self.deadline).as_nanos();
+                        let missed = late / period.as_nanos() + 1;
+                        self.deadline += Duration::from_nanos(missed * period.as_nanos());
+                    }
                     self.callback = Some(callback);
                     register(self).ignore();
-                } else if self.guard.is_active() {
+                }
+            } else {
+                self.guard.cancel();
+                (callback)(&mut self);
+                if self.guard.is_active() {
                     // If the timer guard is still active after running the
                     // callback, it means that the timer was rearmed by the
                     // callback, so we need to register it again with the timer
