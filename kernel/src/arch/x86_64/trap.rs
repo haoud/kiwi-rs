@@ -3,7 +3,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use macros::init;
 
 use crate::{
-    arch::x86_64::{self, cpu::InterruptFrame, gdt},
+    arch::{
+        addr::VirtualAddress,
+        x86_64::{self, cpu::InterruptFrame, gdt},
+    },
     driver,
     library::lock::spin::Spinlock,
 };
@@ -222,12 +225,15 @@ const EXCEPTIONS: [&str; 32] = [
 fn exception(vector: u8, frame: &InterruptFrame) -> ! {
     let name = EXCEPTIONS[usize::from(vector)];
     if vector == 14 {
+        // The faulting address, whatever the address space it belongs to.
+        let address = match x86_64::cpu::cr2::read() {
+            VirtualAddress::Kernel(address) => address.as_usize(),
+            VirtualAddress::User(address) => address.as_usize(),
+            VirtualAddress::Invalid(address) => address,
+        };
         panic!(
-            "{name} at {:#x} accessing {:?} (error code {:#x}, rsp {:#x})",
-            frame.rip.0,
-            x86_64::cpu::cr2::read(),
-            frame.error,
-            frame.rsp.0
+            "{name} at {:#x} accessing {address:#x} (error code {:#x}, rsp {:#x})",
+            frame.rip.0, frame.error, frame.rsp.0
         )
     } else {
         panic!(
