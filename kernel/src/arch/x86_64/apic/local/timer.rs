@@ -1,3 +1,5 @@
+use core::cell::Cell;
+
 use macros::{init, per_cpu};
 
 use crate::{
@@ -8,9 +10,7 @@ use crate::{
             apic::{self, local::Register},
         },
     },
-    config,
-    library::lock::seq::Seqlock,
-    scheduler,
+    config, scheduler,
     time::{self, TimerFrequency, duration::Duration},
 };
 
@@ -19,7 +19,7 @@ pub const IRQ_VECTOR: u8 = 32;
 
 /// The frequency of the Local APIC timer in Hz
 #[per_cpu]
-static FREQUENCY: Seqlock<u32> = Seqlock::new(0);
+static FREQUENCY: Cell<u32> = Cell::new(0);
 
 /// Calibrate the Local APIC timer.
 ///
@@ -55,7 +55,7 @@ pub unsafe fn calibrate() {
         granularity
     );
 
-    FREQUENCY.local().write(frequency);
+    FREQUENCY.local().set(frequency);
 }
 
 /// Set the Local APIC timer to periodic mode with the given frequency.
@@ -85,7 +85,7 @@ pub fn schedule_periodic_timer() {
 ///   tick, for example by using the TSC if an invariant TSC is available.
 #[must_use]
 pub fn since_last_tick() -> Duration {
-    let apic_frequency = u64::from(FREQUENCY.local().read());
+    let apic_frequency = u64::from(FREQUENCY.local().get());
     if apic_frequency == 0 {
         return Duration::from_nanos(0);
     }
@@ -99,7 +99,7 @@ pub fn since_last_tick() -> Duration {
 /// Convert a timer frequency in Hz to a initial counter value for the
 /// Local APIC timer.
 fn frequency_to_counter(frequency: TimerFrequency) -> u32 {
-    FREQUENCY.local().read() / frequency.as_hertz()
+    FREQUENCY.local().get() / frequency.as_hertz()
 }
 
 /// Read the current count value of the Local APIC timer.
