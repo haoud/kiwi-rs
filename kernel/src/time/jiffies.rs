@@ -1,6 +1,9 @@
-use core::ops::{Add, AddAssign, Sub, SubAssign};
+use core::{
+    ops::{Add, AddAssign, Sub, SubAssign},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-use crate::{config, library::lock::seq::Seqlock, time::duration::Duration};
+use crate::{config, time::duration::Duration};
 
 /// A number of a timer ticks. Ticks are the basic unit of time measurement in
 /// the kernel, and their duration is fixed by the timer frequency configured
@@ -78,21 +81,24 @@ impl SubAssign<u64> for Tick {
 
 /// The number of jiffies since the system booted. This is incremented by the
 /// timer interrupt handler at each timer tick, and can be used to measure the
-/// time elapsed since the system booted or since a specific event. This is a
-/// global variable protected by a spinlock to ensure safe concurrent access,
-/// and only the BSP should increment it at each timer tick.
-static JIFFIES: Seqlock<Tick> = Seqlock::new(Tick::ZERO);
+/// time elapsed since the system booted or since a specific event. Only the
+/// BSP should increment it at each timer tick.
+///
+/// A relaxed ordering is enough: the counter does not protect any other data,
+/// and the accesses to a single atomic variable are always seen in the same
+/// order by all the CPUs, so the counter never goes backwards.
+static JIFFIES: AtomicU64 = AtomicU64::new(0);
 
 /// Increment the number of jiffies by one tick. This should be called by the
 /// timer interrupt handler at each timer tick to keep track of the time
 /// elapsed since the system booted. Only once core should call this function
 /// per timer tick.
 pub fn increment_jiffies() {
-    JIFFIES.write(JIFFIES.read() + 1);
+    JIFFIES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Returns the number of jiffies since the system booted.
 #[must_use]
 pub fn jiffies() -> Tick {
-    JIFFIES.read()
+    Tick(JIFFIES.load(Ordering::Relaxed))
 }

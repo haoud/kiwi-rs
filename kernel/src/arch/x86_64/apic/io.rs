@@ -1,7 +1,6 @@
-use crate::{
-    arch::addr::{Kernel, Virtual},
-    library::lock::seq::Seqlock,
-};
+use core::sync::atomic::{AtomicU8, Ordering};
+
+use crate::arch::addr::{Kernel, Virtual};
 
 /// The base address of the IOAPIC MMIO
 pub const MMIO_BASE: Virtual<Kernel> = Virtual::<Kernel>::new(0xFFFF_8000_FEC0_0000);
@@ -34,8 +33,9 @@ impl Register {
     }
 }
 
-/// The number of IRQs in the IOAPIC
-pub static IRQ_COUNT: Seqlock<u8> = Seqlock::new(0);
+/// The number of IRQs in the IOAPIC. It is written once by the BSP during the
+/// initialization of the kernel, before the other CPUs start.
+pub static IRQ_COUNT: AtomicU8 = AtomicU8::new(0);
 
 /// Setup the I/O APIC and disable all interrupts until they are explicitly
 /// enabled.
@@ -46,12 +46,15 @@ pub static IRQ_COUNT: Seqlock<u8> = Seqlock::new(0);
 /// initialized and mapped before calling this function.
 pub unsafe fn setup() {
     let irq_count = (read_register(Register::VERSION) >> 16) + 1;
-    IRQ_COUNT.write((irq_count & 0xFF) as u8);
+    IRQ_COUNT.store((irq_count & 0xFF) as u8, Ordering::Relaxed);
 
-    log::debug!("IOAPIC: {} entries found", IRQ_COUNT.read());
+    log::debug!(
+        "IOAPIC: {} entries found",
+        IRQ_COUNT.load(Ordering::Relaxed)
+    );
 
     // Disable all interrupts
-    for i in 0..IRQ_COUNT.read() {
+    for i in 0..IRQ_COUNT.load(Ordering::Relaxed) {
         write_register(Register::redirection_high(i), 0);
         write_register(Register::redirection_low(i), 1 << 16);
     }
@@ -109,7 +112,7 @@ pub unsafe fn disable_irq(vector: u8) {
 /// is undefined.
 #[must_use]
 pub fn own_irq(vector: u8) -> bool {
-    (IRQ_BASE..IRQ_BASE + IRQ_COUNT.read()).contains(&vector)
+    (IRQ_BASE..IRQ_BASE + IRQ_COUNT.load(Ordering::Relaxed)).contains(&vector)
 }
 
 /// Write a value to a register in the I/O APIC.
