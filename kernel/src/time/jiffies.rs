@@ -102,3 +102,66 @@ pub fn increment_jiffies() {
 pub fn jiffies() -> Tick {
     Tick(JIFFIES.load(Ordering::Relaxed))
 }
+
+/// Tests of the tick counter. A tick lasts `1 / TIMER_HZ` seconds: converting
+/// a duration to ticks rounds up (a delay is never shortened), converting
+/// ticks to a duration is exact. The counter is incremented by the timer
+/// interrupt of the bootstrap processor.
+#[cfg(test)]
+mod tests {
+    use super::{Tick, jiffies};
+    use crate::{config, test::wait, time::duration::Duration};
+
+    /// Returns `n` ticks after zero.
+    fn ticks(n: u64) -> Tick {
+        Tick::ZERO + n
+    }
+
+    #[test_case]
+    fn tick_lasts_one_period_of_the_timer() {
+        assert_eq!(Tick::DURATION, config::TIMER_HZ.as_duration());
+        assert_eq!(
+            Tick::DURATION.as_nanos(),
+            1_000_000_000 / u64::from(config::TIMER_HZ.as_hertz())
+        );
+    }
+
+    #[test_case]
+    fn ticks_to_duration_is_exact() {
+        assert_eq!(Duration::from(Tick::ZERO), Duration::ZERO);
+        assert_eq!(Duration::from(ticks(1)), Tick::DURATION);
+        assert_eq!(Duration::from(ticks(250)), Tick::DURATION * 250);
+    }
+
+    #[test_case]
+    fn duration_to_ticks_rounds_up() {
+        let tick = Tick::DURATION;
+        assert_eq!(Tick::from(Duration::ZERO), Tick::ZERO);
+        assert_eq!(Tick::from(Duration::from_nanos(1)), ticks(1));
+        assert_eq!(Tick::from(tick), ticks(1));
+        assert_eq!(Tick::from(tick + Duration::from_nanos(1)), ticks(2));
+        assert_eq!(Tick::from(tick * 10 - Duration::from_nanos(1)), ticks(10));
+        assert_eq!(Tick::from(tick * 10), ticks(10));
+    }
+
+    #[test_case]
+    fn tick_arithmetic() {
+        let mut tick = ticks(5);
+        assert_eq!((tick + 3).as_u64(), 8);
+        assert_eq!((tick - 3).as_u64(), 2);
+        tick += 10;
+        assert_eq!(u64::from(tick), 15);
+        tick -= 15;
+        assert_eq!(tick, Tick::ZERO);
+        assert!(ticks(1) > Tick::ZERO);
+    }
+
+    #[test_case]
+    fn counter_advances_with_the_timer() {
+        let start = jiffies();
+        assert!(
+            wait::until(Duration::from_secs(2), || jiffies() >= start + 10),
+            "The tick counter does not advance"
+        );
+    }
+}

@@ -24,3 +24,56 @@ pub fn from_hhdm(address: Virtual<Kernel>) -> Option<Physical<AllMemory>> {
 pub fn in_hhdm(address: Virtual<Kernel>) -> bool {
     crate::arch::target::page::in_hhdm(address)
 }
+
+/// Tests of the direct mapping of the physical memory in the kernel address
+/// space (HHDM, set up by the bootloader). The mapping is linear: a physical
+/// address `p` is mapped at `base + p`, and the translation in both
+/// directions must be consistent.
+#[cfg(test)]
+mod tests {
+    use crate::arch::{
+        addr::{AllMemory, Kernel, Physical, Virtual},
+        page,
+    };
+
+    fn physical(address: usize) -> Physical<AllMemory> {
+        Physical::new(address)
+    }
+
+    #[test_case]
+    fn translation_is_linear() {
+        let base = page::translate(physical(0)).expect("Physical address 0 is not mapped");
+        for address in [0x1000, 0x12_3456, 0x1_0000_0000] {
+            let mapped = page::translate(physical(address)).unwrap();
+            assert_eq!(mapped.as_usize() - base.as_usize(), address);
+        }
+    }
+
+    #[test_case]
+    fn translation_round_trips() {
+        for address in [0, 0x1000, 0xABCDE, 0x7FFF_F000] {
+            let mapped = page::translate(physical(address)).unwrap();
+            assert!(page::in_hhdm(mapped));
+            assert_eq!(page::from_hhdm(mapped), Some(physical(address)));
+        }
+    }
+
+    #[test_case]
+    fn addresses_outside_of_the_direct_mapping_are_rejected() {
+        let base = page::translate(physical(0)).unwrap();
+        // The kernel image is not in the direct mapping.
+        let kernel_image = Virtual::<Kernel>::new(0xFFFF_FFFF_8000_0000);
+        assert!(!page::in_hhdm(kernel_image));
+        assert_eq!(page::from_hhdm(kernel_image), None);
+        if let Some(below) = Virtual::<Kernel>::try_new(base.as_usize().wrapping_sub(1)) {
+            assert!(!page::in_hhdm(below));
+        }
+    }
+
+    #[test_case]
+    fn physical_addresses_beyond_the_mapping_are_not_translated() {
+        // The highest physical address cannot be mapped in a 47-bit half of the
+        // address space.
+        assert_eq!(page::translate(physical((1 << 52) - 1)), None);
+    }
+}

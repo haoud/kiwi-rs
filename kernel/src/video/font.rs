@@ -589,3 +589,585 @@ fn synthetic_pixel(ch: char, width: usize, height: usize) -> Option<impl Fn(usiz
     };
     Some(pixel)
 }
+
+/// Tests of the PC Screen Fonts (PSF 1 and 2, the console fonts of Linux,
+/// documented in `Documentation/admin-guide/unicode.rst` and by the `kbd`
+/// project) and the glyphs synthesized for text user interfaces.
+///
+/// The fonts used by most tests are built here from the specification of the
+/// format. The synthesized glyphs are checked against the definitions of the
+/// Unicode "Block Elements" (U+2580-U+259F) and "Braille Patterns"
+/// (U+2800-U+28FF) blocks.
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
+
+    use super::{Error, Font, Glyph};
+
+    const PSF1_MAGIC: [u8; 2] = [0x36, 0x04];
+    const PSF2_MAGIC: [u8; 4] = [0x72, 0xB5, 0x4A, 0x86];
+
+    fn leak(bytes: Vec<u8>) -> &'static [u8] {
+        Box::leak(bytes.into_boxed_slice())
+    }
+
+    /// The bitmap of the glyph `index` in the test fonts: each row contains the
+    /// index and the row number, so that every glyph is distinct.
+    #[allow(clippy::cast_possible_truncation)]
+    fn test_bitmap(index: usize, bytes_per_row: usize, height: usize) -> Vec<u8> {
+        // Only the low bits matter: truncating is intended.
+        (0..height)
+            .flat_map(|row| {
+                (0..bytes_per_row).map(move |b| (index as u8) ^ (row as u8) << 4 ^ b as u8)
+            })
+            .collect()
+    }
+
+    /// Builds a PSF2 font. `table` gives, for each glyph, its UTF-8 Unicode table
+    /// entry (without the terminating 0xFF).
+    fn psf2(width: u32, height: u32, count: u32, table: Option<&[&[u8]]>) -> &'static [u8] {
+        let bytes_per_row = width.div_ceil(8);
+        let mut data = Vec::new();
+        for field in [
+            0,
+            32,
+            u32::from(table.is_some()),
+            count,
+            bytes_per_row * height,
+            height,
+            width,
+        ] {
+            data.extend_from_slice(&field.to_le_bytes());
+        }
+        data.splice(0..0, PSF2_MAGIC);
+        let (bytes_per_row, height) = (bytes_per_row as usize, height as usize);
+        for index in 0..count as usize {
+            data.extend(test_bitmap(index, bytes_per_row, height));
+        }
+        for entry in table.unwrap_or_default() {
+            data.extend_from_slice(entry);
+            data.push(0xFF);
+        }
+        leak(data)
+    }
+
+    /// Builds a PSF1 font (8 pixels wide). `table` gives, for each glyph, its
+    /// UTF-16 Unicode table entry (without the terminating 0xFFFF).
+    fn psf1(height: u8, glyphs_512: bool, table: Option<&[&[u16]]>) -> &'static [u8] {
+        let count = if glyphs_512 { 512 } else { 256 };
+        let mode = u8::from(glyphs_512) | if table.is_some() { 0x02 } else { 0 };
+        let mut data = vec![PSF1_MAGIC[0], PSF1_MAGIC[1], mode, height];
+        for index in 0..count {
+            data.extend(test_bitmap(index, 1, usize::from(height)));
+        }
+        for entry in table.unwrap_or_default() {
+            for unit in entry.iter().chain(&[0xFFFF]) {
+                data.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        leak(data)
+    }
+
+    fn rows(glyph: &Glyph<'_>) -> Vec<Vec<u8>> {
+        (0..glyph.height()).map(|y| glyph.row(y).to_vec()).collect()
+    }
+
+    fn pixels(glyph: &Glyph<'_>) -> Vec<(usize, usize)> {
+        (0..glyph.height())
+            .flat_map(|y| (0..glyph.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| glyph.is_set(x, y))
+            .collect()
+    }
+
+    // ---------------------------------------------------------------------------
+    // Parsing
+
+    #[test_case]
+    fn psf2_header_gives_the_glyph_size() {
+        let font = Font::parse(psf2(10, 20, 4, None)).unwrap();
+        assert_eq!((font.width(), font.height()), (10, 20));
+        let glyph = font.glyph('\u{0}').unwrap();
+        assert_eq!((glyph.width(), glyph.height()), (10, 20));
+        assert_eq!(glyph.row(0).len(), 2, "A row of 10 pixels takes 2 bytes");
+    }
+
+    #[test_case]
+    fn psf1_glyphs_are_8_pixels_wide() {
+        let font = Font::parse(psf1(14, false, None)).unwrap();
+        assert_eq!((font.width(), font.height()), (8, 14));
+    }
+
+    #[test_case]
+    fn font_without_table_maps_the_first_characters_to_the_glyphs_in_order() {
+        for font in [psf1(16, false, None), psf2(8, 16, 256, None)] {
+            let font = Font::parse(font).unwrap();
+            for (index, ch) in [(0x41, 'A'), (0x7E, '~'), (0xE9, 'é'), (0xFF, 'ÿ')] {
+                let expected = test_bitmap(index, 1, 16);
+                assert_eq!(
+                    rows(&font.glyph(ch).unwrap()).concat(),
+                    expected,
+                    "Glyph of {ch:?}"
+                );
+            }
+            assert!(
+                font.glyph('€').is_none(),
+                "A font without table has no glyph above U+00FF"
+            );
+        }
+    }
+
+    #[test_case]
+    fn psf2_font_with_less_than_256_glyphs_maps_only_its_glyphs() {
+        let font = Font::parse(psf2(8, 8, 128, None)).unwrap();
+        assert!(font.glyph('\u{7F}').is_some());
+        assert!(font.glyph('\u{80}').is_none());
+    }
+
+    #[test_case]
+    fn psf1_512_glyphs_mode() {
+        let mut table: Vec<&[u16]> = vec![&[]; 512];
+        table[511] = &[0x20AC]; // €
+        let font = Font::parse(psf1(8, true, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph('€').unwrap()).concat(),
+            test_bitmap(511, 1, 8)
+        );
+    }
+
+    #[test_case]
+    fn psf2_unicode_table_maps_characters_to_glyphs() {
+        let table: [&[u8]; 3] = ["Aa".as_bytes(), "€".as_bytes(), "✓é".as_bytes()];
+        let font = Font::parse(psf2(8, 8, 3, Some(&table))).unwrap();
+        let glyph_of = |ch| rows(&font.glyph(ch).unwrap()).concat();
+        assert_eq!(glyph_of('A'), test_bitmap(0, 1, 8));
+        assert_eq!(glyph_of('a'), test_bitmap(0, 1, 8));
+        assert_eq!(glyph_of('€'), test_bitmap(1, 1, 8));
+        assert_eq!(glyph_of('✓'), test_bitmap(2, 1, 8));
+        assert_eq!(glyph_of('é'), test_bitmap(2, 1, 8));
+        assert!(font.glyph('B').is_none(), "Unmapped character has a glyph");
+    }
+
+    #[test_case]
+    fn psf1_unicode_table_maps_characters_to_glyphs() {
+        let mut table: Vec<&[u16]> = vec![&[]; 256];
+        table[3] = &[0x0041, 0x00C0]; // A, À
+        table[4] = &[0x2500]; // ─
+        let font = Font::parse(psf1(8, false, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph('A').unwrap()).concat(),
+            test_bitmap(3, 1, 8)
+        );
+        assert_eq!(
+            rows(&font.glyph('À').unwrap()).concat(),
+            test_bitmap(3, 1, 8)
+        );
+        assert_eq!(
+            rows(&font.glyph('─').unwrap()).concat(),
+            test_bitmap(4, 1, 8)
+        );
+        assert!(font.glyph('B').is_none());
+    }
+
+    #[test_case]
+    fn sequences_of_the_unicode_table_are_ignored() {
+        // Glyph 0 is "e", and also the sequence "e" + combining acute accent.
+        // Glyph 1 is "x". In PSF2, a sequence starts with 0xFE.
+        let entry0 = [b"e".as_slice(), &[0xFE], "e\u{301}".as_bytes()].concat();
+        let table: [&[u8]; 2] = [&entry0, b"x"];
+        let font = Font::parse(psf2(8, 8, 2, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph('e').unwrap()).concat(),
+            test_bitmap(0, 1, 8)
+        );
+        assert!(
+            font.glyph('\u{301}').is_none(),
+            "A character of a sequence was mapped"
+        );
+        assert_eq!(
+            rows(&font.glyph('x').unwrap()).concat(),
+            test_bitmap(1, 1, 8)
+        );
+
+        // Same in PSF1, where a sequence starts with 0xFFFE.
+        let mut table: Vec<&[u16]> = vec![&[]; 256];
+        table[0] = &[0x65, 0xFFFE, 0x65, 0x301];
+        table[1] = &[0x78];
+        let font = Font::parse(psf1(8, false, Some(&table))).unwrap();
+        assert!(
+            font.glyph('\u{301}').is_none(),
+            "A character of a sequence was mapped"
+        );
+        assert_eq!(
+            rows(&font.glyph('x').unwrap()).concat(),
+            test_bitmap(1, 1, 8)
+        );
+    }
+
+    #[test_case]
+    fn first_glyph_of_a_character_wins() {
+        let table: [&[u8]; 2] = [b"Q\xE2\x82\xAC", b"Q\xE2\x82\xAC"]; // "Q€" twice
+        let font = Font::parse(psf2(8, 8, 2, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph('Q').unwrap()).concat(),
+            test_bitmap(0, 1, 8)
+        );
+        assert_eq!(
+            rows(&font.glyph('€').unwrap()).concat(),
+            test_bitmap(0, 1, 8)
+        );
+    }
+
+    #[test_case]
+    fn pixels_are_stored_most_significant_bit_first() {
+        let mut data = psf2(10, 2, 1, None).to_vec();
+        let bitmap = data.len() - 4;
+        // Row 0: pixel 0 and pixel 8. Row 1: pixel 7 and pixel 9.
+        data[bitmap..].copy_from_slice(&[0x80, 0x80, 0x01, 0x40]);
+        let font = Font::parse(leak(data)).unwrap();
+        let glyph = font.glyph('\u{0}').unwrap();
+        assert_eq!(pixels(&glyph), [(0, 0), (8, 0), (7, 1), (9, 1)]);
+        // Pixels outside of the glyph are never set.
+        assert!(!glyph.is_set(10, 0) && !glyph.is_set(0, 2) && !glyph.is_set(usize::MAX, 0));
+    }
+
+    #[test_case]
+    fn data_without_magic_number_is_rejected() {
+        for data in [
+            &b""[..],
+            b"\x00\x00\x00\x00",
+            b"PSF2 font",
+            &PSF2_MAGIC[..3],
+        ] {
+            assert_eq!(Font::parse(data).err(), Some(Error::BadMagic), "{data:?}");
+        }
+    }
+
+    #[test_case]
+    fn truncated_fonts_are_rejected() {
+        let psf2 = psf2(8, 16, 4, None);
+        for length in [4, 20, 32, psf2.len() - 1] {
+            assert_eq!(
+                Font::parse(&psf2[..length]).err(),
+                Some(Error::Truncated),
+                "{length} bytes"
+            );
+        }
+        let psf1 = psf1(16, false, None);
+        for length in [2, 3, 4, psf1.len() - 1] {
+            assert_eq!(
+                Font::parse(&psf1[..length]).err(),
+                Some(Error::Truncated),
+                "{length} bytes"
+            );
+        }
+    }
+
+    /// Returns a PSF2 font whose header field `index` has been replaced.
+    fn psf2_with_field(index: usize, value: u32) -> &'static [u8] {
+        let mut data = psf2(8, 8, 4, None).to_vec();
+        data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        leak(data)
+    }
+
+    #[test_case]
+    fn empty_glyphs_are_rejected() {
+        // Header fields: 4 = number of glyphs, 6 = height, 7 = width.
+        for field in [4, 6, 7] {
+            assert_eq!(
+                Font::parse(psf2_with_field(field, 0)).err(),
+                Some(Error::InvalidHeader)
+            );
+        }
+        assert!(Font::parse(leak(vec![PSF1_MAGIC[0], PSF1_MAGIC[1], 0, 0])).is_err());
+    }
+
+    #[test_case]
+    fn inconsistent_glyph_size_is_rejected() {
+        // Field 5: bytes per glyph, which must be `height * ceil(width / 8)`.
+        assert_eq!(
+            Font::parse(psf2_with_field(5, 9)).err(),
+            Some(Error::InvalidHeader)
+        );
+    }
+
+    #[test_case]
+    fn header_size_smaller_than_the_header_is_rejected() {
+        // Field 2: size of the header, i.e. offset of the glyphs, which cannot be
+        // inside the 32 bytes header.
+        assert!(Font::parse(psf2_with_field(2, 4)).is_err());
+    }
+
+    #[test_case]
+    fn absurd_headers_are_rejected_without_panicking() {
+        // Glyph sizes whose products overflow: parsing an invalid font must fail
+        // gracefully instead of panicking or wrapping around.
+        let header = |width: u32, height: u32, count: u32| {
+            let mut data = PSF2_MAGIC.to_vec();
+            let size = width.div_ceil(8).wrapping_mul(height);
+            for field in [0, 32, 0, count, size, height, width] {
+                data.extend_from_slice(&field.to_le_bytes());
+            }
+            leak(data)
+        };
+        for (width, height, count) in [
+            (u32::MAX, u32::MAX, 1000),
+            (u32::MAX, 8, 30_000),
+            (8, u32::MAX, 30_000),
+        ] {
+            assert!(
+                Font::parse(header(width, height, count)).is_err(),
+                "Font {width}x{height}x{count} not rejected"
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Replacement glyph
+
+    #[test_case]
+    fn missing_characters_are_replaced() {
+        let table: [&[u8]; 3] = [b"A", "\u{FFFD}".as_bytes(), b"?"];
+        let font = Font::parse(psf2(8, 8, 3, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph_or_replacement('A')).concat(),
+            test_bitmap(0, 1, 8)
+        );
+        assert_eq!(
+            rows(&font.glyph_or_replacement('Z')).concat(),
+            test_bitmap(1, 1, 8)
+        );
+
+        let table: [&[u8]; 2] = [b"A", b"?"];
+        let font = Font::parse(psf2(8, 8, 2, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph_or_replacement('Z')).concat(),
+            test_bitmap(1, 1, 8)
+        );
+
+        let table: [&[u8]; 2] = [b"", b"A"];
+        let font = Font::parse(psf2(8, 8, 2, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph_or_replacement('Z')).concat(),
+            test_bitmap(0, 1, 8)
+        );
+    }
+
+    // ---------------------------------------------------------------------------
+    // Synthesized glyphs
+
+    /// A 8x16 font with a blank glyph for the ASCII characters only, completed
+    /// with the synthesized glyphs.
+    fn synthesized(width: u32, height: u32) -> Font {
+        let mut font = Font::parse(psf2(width, height, 1, Some(&[b" "]))).unwrap();
+        font.synthesize_missing();
+        font
+    }
+
+    /// Asserts that exactly the pixels inside the given rectangle (in pixels,
+    /// end excluded) are set.
+    fn assert_rectangle(font: &Font, ch: char, (x0, y0, x1, y1): (usize, usize, usize, usize)) {
+        let glyph = font
+            .glyph(ch)
+            .unwrap_or_else(|| panic!("No glyph for {ch:?}"));
+        for y in 0..font.height() {
+            for x in 0..font.width() {
+                let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+                assert_eq!(
+                    glyph.is_set(x, y),
+                    inside,
+                    "Pixel ({x}, {y}) of {ch:?} (U+{:04X})",
+                    ch as u32
+                );
+            }
+        }
+    }
+
+    #[test_case]
+    fn block_elements_fill_their_fraction_of_the_cell() {
+        let font = synthesized(8, 16);
+        assert_rectangle(&font, '▀', (0, 0, 8, 8)); // upper half
+        assert_rectangle(&font, '█', (0, 0, 8, 16)); // full block
+        assert_rectangle(&font, '▌', (0, 0, 4, 16)); // left half
+        assert_rectangle(&font, '▐', (4, 0, 8, 16)); // right half
+        assert_rectangle(&font, '▔', (0, 0, 8, 2)); // upper one eighth
+        assert_rectangle(&font, '▕', (7, 0, 8, 16)); // right one eighth
+        // Lower one to eight eighths (U+2581 to U+2588).
+        for (i, ch) in ('▁'..='█').enumerate() {
+            let eighths = i + 1;
+            assert_rectangle(&font, ch, (0, 16 - 2 * eighths, 8, 16));
+        }
+        // Left seven to one eighths (U+2589 to U+258F).
+        for (i, ch) in ('▉'..='▏').enumerate() {
+            let eighths = 7 - i;
+            assert_rectangle(&font, ch, (0, 0, eighths, 16));
+        }
+    }
+
+    #[test_case]
+    fn quadrants_fill_their_quarters_of_the_cell() {
+        let font = synthesized(8, 16);
+        // The quarters of each character from U+2596 to U+259F, in the order
+        // upper left, upper right, lower left, lower right (Unicode names).
+        let quadrants = [
+            ('▖', [false, false, true, false]),
+            ('▗', [false, false, false, true]),
+            ('▘', [true, false, false, false]),
+            ('▙', [true, false, true, true]),
+            ('▚', [true, false, false, true]),
+            ('▛', [true, true, true, false]),
+            ('▜', [true, true, false, true]),
+            ('▝', [false, true, false, false]),
+            ('▞', [false, true, true, false]),
+            ('▟', [false, true, true, true]),
+        ];
+        for (ch, quarters) in quadrants {
+            let glyph = font.glyph(ch).unwrap();
+            for y in 0..16 {
+                for x in 0..8 {
+                    let quarter = usize::from(y >= 8) * 2 + usize::from(x >= 4);
+                    assert_eq!(
+                        glyph.is_set(x, y),
+                        quarters[quarter],
+                        "Pixel ({x}, {y}) of {ch:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test_case]
+    fn shades_have_the_expected_density() {
+        let font = synthesized(8, 16);
+        for (ch, quarters) in [('░', 1), ('▒', 2), ('▓', 3)] {
+            let set = pixels(&font.glyph(ch).unwrap()).len();
+            assert_eq!(set, 8 * 16 * quarters / 4, "Density of {ch:?}");
+        }
+    }
+
+    #[test_case]
+    fn braille_dots_are_in_their_cells() {
+        let font = synthesized(8, 16);
+        // The cell (column, row) of each dot, from dot 1 to dot 8 (bit 0 to 7 of
+        // the offset from U+2800).
+        let cells = [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (0, 3),
+            (1, 3),
+        ];
+        assert!(
+            pixels(&font.glyph('\u{2800}').unwrap()).is_empty(),
+            "The blank pattern is not blank"
+        );
+        for (dot, &(column, row)) in cells.iter().enumerate() {
+            let ch = char::from_u32(0x2800 + (1 << dot)).unwrap();
+            let set = pixels(&font.glyph(ch).unwrap());
+            assert!(!set.is_empty(), "Dot {} is not drawn", dot + 1);
+            assert!(
+                set.iter().all(|&(x, y)| x / 4 == column && y / 4 == row),
+                "Dot {} drawn outside of its cell",
+                dot + 1
+            );
+        }
+        let all = pixels(&font.glyph('\u{28FF}').unwrap());
+        let cells_drawn: BTreeSet<_> = all.iter().map(|&(x, y)| (x / 4, y / 4)).collect();
+        assert_eq!(cells_drawn.len(), 8);
+    }
+
+    #[test_case]
+    fn heavy_lines_are_thicker_than_light_lines() {
+        // A font approximating the heavy lines with the light ones, as many
+        // console fonts do.
+        let mut data = psf2(8, 16, 2, Some(&["─━".as_bytes(), "│┃".as_bytes()])).to_vec();
+        let glyphs = 32; // The glyphs follow the header.
+        let mut bitmap = vec![0u8; 32];
+        bitmap[7] = 0xFF; // horizontal line
+        for row in &mut bitmap[16..] {
+            *row = 0x10; // vertical line
+        }
+        data[glyphs..glyphs + 32].copy_from_slice(&bitmap);
+        let mut font = Font::parse(leak(data)).unwrap();
+        font.synthesize_missing();
+
+        let count = |ch| pixels(&font.glyph(ch).unwrap()).len();
+        assert!(
+            count('━') > count('─'),
+            "The heavy horizontal line is not thicker"
+        );
+        assert!(
+            count('┃') > count('│'),
+            "The heavy vertical line is not thicker"
+        );
+        let heavy = font.glyph('━').unwrap();
+        assert!(
+            (0..8).all(|x| heavy.is_set(x, 7)),
+            "The heavy line does not cover the light one"
+        );
+        let heavy = font.glyph('┃').unwrap();
+        assert!(
+            (0..16).all(|y| heavy.is_set(3, y)),
+            "The heavy line does not cover the light one"
+        );
+    }
+
+    #[test_case]
+    fn glyphs_of_the_font_are_kept() {
+        // The font has its own full block: it must not be replaced.
+        let mut data = psf2(8, 8, 1, Some(&["█".as_bytes()])).to_vec();
+        let glyph = 32; // The glyph follows the header.
+        data[glyph..glyph + 8].copy_from_slice(&[0x55; 8]);
+        let mut font = Font::parse(leak(data)).unwrap();
+        font.synthesize_missing();
+        assert_eq!(rows(&font.glyph('█').unwrap()).concat(), [0x55; 8]);
+    }
+
+    #[test_case]
+    fn synthesized_glyphs_scale_with_the_cell() {
+        let font = synthesized(16, 32);
+        assert_rectangle(&font, '▀', (0, 0, 16, 16));
+        assert_rectangle(&font, '▐', (8, 0, 16, 32));
+        assert_rectangle(&font, '▂', (0, 24, 16, 32));
+    }
+
+    // ---------------------------------------------------------------------------
+    // Embedded fonts
+
+    #[test_case]
+    fn embedded_fonts_are_8x16() {
+        for font in [Font::regular(), Font::bold()] {
+            assert_eq!((font.width(), font.height()), (8, 16));
+        }
+    }
+
+    #[test_case]
+    fn embedded_fonts_cover_latin_1() {
+        for font in [Font::regular(), Font::bold()] {
+            for ch in (' '..='~').chain('\u{A0}'..='ÿ') {
+                assert!(font.glyph(ch).is_some(), "No glyph for {ch:?}");
+            }
+            assert!(pixels(&font.glyph(' ').unwrap()).is_empty());
+            assert!(!pixels(&font.glyph('A').unwrap()).is_empty());
+        }
+    }
+
+    #[test_case]
+    fn embedded_fonts_cover_the_characters_used_by_the_console() {
+        for font in [Font::regular(), Font::bold()] {
+            for ch in "─│┌┐└┘├┤┬┴┼━┃▁▂▃▄▅▆▇█⣿⠁".chars()
+            {
+                assert!(font.glyph(ch).is_some(), "No glyph for {ch:?}");
+            }
+        }
+    }
+
+    #[test_case]
+    fn bold_font_differs_from_the_regular_font() {
+        let (regular, bold) = (Font::regular(), Font::bold());
+        let a = |font: &Font| pixels(&font.glyph('A').unwrap()).len();
+        assert!(a(&bold) > a(&regular), "The bold 'A' is not bolder");
+    }
+}

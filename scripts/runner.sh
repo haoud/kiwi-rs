@@ -5,5 +5,12 @@ set -e
 # This script allow us to run our kernel with cargo run as if it was a normal binary
 cd ..
 
+# The test binaries built by `cargo test` are in the `deps` directory: they are
+# run headless by the test runner.
+case "$1" in
+    /*/deps/*) exec ./scripts/qemu-test.sh "$1" ;;
+    */deps/*) exec ./scripts/qemu-test.sh "kernel/$1" ;;
+esac
+
 ./scripts/build_iso.sh kernel/$1
 ./scripts/run_iso.sh
