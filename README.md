@@ -91,7 +91,8 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 **Memory**
 - A metadata table that tracks the state of every physical page.
 - A buddy allocator for physical memory (blocks of up to 16 MiB).
-- A 16 MiB kernel heap, so that the kernel can use `alloc` (`Box`, `Vec`...).
+- A kernel heap, so that the kernel can use `alloc` (`Box`, `Vec`...): size
+  classes with per-CPU caches, and the buddy allocator for large allocations.
 
 **Time**
 - The Local APIC timer, calibrated with the PIT, ticks at 1000 Hz on each CPU.
@@ -132,7 +133,7 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 - [x] Physical memory management and kernel heap
 - [x] Preemptive scheduler and async executor
 - [x] Keyboard, framebuffer and debug console
-- [ ] A better kernel allocator (slab/SLUB)
+- [ ] Give the unused pages of the kernel heap back to the buddy allocator
 - [ ] A fairer scheduling policy, with priorities
 - [ ] Userspace: processes, system calls and virtual memory per process
 - [ ] Inter-process communication and userspace servers
@@ -293,7 +294,6 @@ see [kernel/assets/fonts/README.md](kernel/assets/fonts/README.md).
 * [Limine](https://github.com/limine-bootloader/limine), the bootloader
 * [Ratatui](https://ratatui.rs), for the debug console
 * [pc-keyboard](https://github.com/rust-embedded-community/pc-keyboard), for the scancodes and keyboard layouts
-* [linked_list_allocator](https://github.com/rust-osdev/linked-list-allocator), for the kernel heap
 * [Terminus Font](https://terminus-font.sourceforge.net/), by Dimitar Toshkov Zhekov
 * [OSDev Wiki](https://wiki.osdev.org), an invaluable source of information
 * [README Template](https://github.com/othneildrew/Best-README-Template)
