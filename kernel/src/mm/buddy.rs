@@ -681,7 +681,7 @@ fn get_free_list(order: Order) -> &'static Spinlock<FreeList> {
 /// MiB of memory), and the free memory is checked with the page metadata.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
+    use crate::test::{ktest, wait};
     use alloc::{boxed::Box, vec::Vec};
     use core::{iter::Step, ptr::NonNull};
 
@@ -691,7 +691,8 @@ mod tests {
             addr::{AllMemory, PAGE_SIZE, Physical},
             page,
         },
-        mm::page::{Count, metadata},
+        mm::page::{Count, Page, metadata},
+        time::duration::Duration,
     };
 
     /// The reference definition of the order of an allocation of `pages` pages.
@@ -848,6 +849,25 @@ mod tests {
         metadata().statistics().free
     }
 
+    /// Returns the order of the free block starting at the given frame, if any.
+    fn free_block_order(frame: usize) -> Option<Order> {
+        match *metadata().table().get(frame)?.lock() {
+            Page::FreeBuddyBlockHead { order } => Some(order),
+            _ => None,
+        }
+    }
+
+    /// Returns the first frame and the order of a free block whose buddy is
+    /// also free. By definition of a buddy allocator, there is none: the two
+    /// blocks must have been coalesced into a larger one.
+    fn uncoalesced_block() -> Option<(usize, Order)> {
+        (0..metadata().table().len()).find_map(|frame| {
+            let order = free_block_order(frame).filter(|order| !order.is_last())?;
+            let buddy = frame ^ order.pages().0;
+            (free_block_order(buddy) == Some(order)).then_some((frame, order))
+        })
+    }
+
     /// Returns the range of physical addresses of a block.
     fn block(physical: Physical<AllMemory>, order: Order) -> core::ops::Range<usize> {
         physical.as_usize()..physical.as_usize() + order.size()
@@ -909,15 +929,19 @@ mod tests {
 
     #[ktest]
     fn buddy_free_gives_back_all_the_memory() {
+        // The vector is allocated before counting the free pages: the kernel
+        // heap may take a page from the buddy allocator to allocate it.
+        let mut blocks = Vec::with_capacity(48);
         let before = free_pages();
 
         // Allocate blocks of various orders, then free them in a different order
         // than the allocation order to exercise the coalescing of the buddies.
-        let mut blocks: Vec<_> = (0..48usize)
-            .map(|i| Order::new(u8::try_from(i * 7 % 6).unwrap()))
-            .map(|order| super::allocate(order, AllocationFlags::KERNEL))
-            .map(|block| block.expect("Out of memory"))
-            .collect();
+        blocks.extend(
+            (0..48usize)
+                .map(|i| Order::new(u8::try_from(i * 7 % 6).unwrap()))
+                .map(|order| super::allocate(order, AllocationFlags::KERNEL))
+                .map(|block| block.expect("Out of memory")),
+        );
         let mut i = 0;
         while !blocks.is_empty() {
             i = (i + 5) % blocks.len();
@@ -926,11 +950,15 @@ mod tests {
 
         assert_eq!(free_pages(), before, "Memory leaked by the buddy allocator");
 
-        // The free memory must be coalesced again: a large block must still be
-        // available after many small allocations.
-        let large = super::allocate(Order::new(10), AllocationFlags::KERNEL);
-        assert!(large.is_some(), "The free blocks were not coalesced");
-        super::free(large.unwrap());
+        // The free memory must be coalesced again. Allocating a large block would
+        // not prove it, since another large block may be free anyway. The other
+        // CPUs may be in the middle of an operation: let them finish it.
+        let coalesced = wait::until(Duration::from_secs(1), || uncoalesced_block().is_none());
+        assert!(
+            coalesced,
+            "Two buddies are free but not coalesced: {:?}",
+            uncoalesced_block()
+        );
     }
 
     #[ktest]
@@ -973,12 +1001,14 @@ mod tests {
 
     #[ktest]
     fn buddy_exhaustion_returns_none_then_recovers() {
+        // The vector is allocated before counting the free pages: since it is
+        // large, the kernel heap takes it from the buddy allocator.
+        let mut blocks = Vec::with_capacity(free_pages().0);
         let before = free_pages();
 
         // Exhaust the memory with blocks of 64 KiB, then with single pages. The
         // allocator must report the exhaustion instead of returning a block that
         // is already used.
-        let mut blocks = Vec::with_capacity(before.0);
         while let Some(physical) = super::allocate(Order::new(4), AllocationFlags::KERNEL) {
             blocks.push(physical);
         }
@@ -992,7 +1022,7 @@ mod tests {
         );
         assert!(super::allocate(Order::new(0), AllocationFlags::KERNEL).is_none());
 
-        blocks.into_iter().for_each(super::free);
+        blocks.drain(..).for_each(super::free);
         assert_eq!(free_pages(), before, "Memory leaked after the exhaustion");
     }
 }
