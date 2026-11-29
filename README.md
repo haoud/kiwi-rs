@@ -177,8 +177,8 @@ kiwi-rs/
   not need to install the toolchain yourself: `rustup` reads
   `kernel/rust-toolchain.toml` and installs the right nightly toolchain, with
   `rust-src` and the `x86_64-unknown-none` target, on the first build.
-- **QEMU** (`qemu-system-x86_64`) with SDL support, to run the kernel in a
-  virtual machine.
+- **QEMU** (`qemu-system-x86_64`) with SDL support (Cocoa on macOS), to run
+  the kernel in a virtual machine.
 - **xorriso**, to create the bootable ISO image.
 - **git**, **make** and a **C compiler**: the first run downloads and builds
   the Limine tools in `bin/src/limine`.
@@ -192,6 +192,11 @@ sudo apt install qemu-system-x86 qemu-system-gui xorriso git make build-essentia
 > [!TIP]
 > On WSL 2, the QEMU window is displayed with WSLg, available out of the box on
 > Windows 11 and recent versions of Windows 10.
+
+On macOS (Apple Silicon or Intel), install the Xcode Command Line Tools,
+[Homebrew](https://brew.sh) and `rustup`, then run `brew bundle` from the root
+of the repository to install QEMU and xorriso. A step-by-step guide for
+beginners, in French, is available in [docs/macos.md](docs/macos.md).
 
 ### Building and Running
 
@@ -248,7 +253,9 @@ A few parameters of the kernel are compile-time constants in
 | `MAX_THREADS` | 32,768   | Maximum number of threads at the same time  |
 
 The QEMU options (memory, number of CPUs, display) are in
-[`scripts/run_iso.sh`](scripts/run_iso.sh).
+[`scripts/run_iso.sh`](scripts/run_iso.sh). The display is SDL on Linux and
+Cocoa on macOS, and can be changed with the `KIWI_DISPLAY` environment
+variable (e.g. `KIWI_DISPLAY=gtk make run`).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
