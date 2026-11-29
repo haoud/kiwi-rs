@@ -193,6 +193,8 @@ sudo apt install qemu-system-x86 qemu-system-gui xorriso git make build-essentia
 > On WSL 2, the QEMU window is displayed with WSLg, available out of the box on
 > Windows 11 and recent versions of Windows 10.
 
+On macOS, follow [docs/macos.md](docs/macos.md).
+
 ### Building and Running
 
 Clone the repository:
@@ -271,6 +273,8 @@ create a pull request. You can also simply open an issue with the tag
 Please make sure that `cargo clippy` (run in `kernel/`) does not report new
 warnings: the project enables the `pedantic` lints, and every `unsafe` block
 must have a `// SAFETY:` comment.
+
+The documentation is written in English.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

@@ -29,7 +29,8 @@ SUCCESS=$(((0x10 << 1) | 1))
 FAILURE=$(((0x11 << 1) | 1))
 CONTINUE=$(((0x12 << 1) | 1))
 
-# The exit code of `timeout` when the command did not complete in time.
+# The status used when the kernel did not complete in time (the exit code of
+# GNU `timeout`).
 TIMEOUT=124
 
 # Check that we have at least one argument: the kernel to run.
@@ -89,9 +90,16 @@ build_iso() {
     rm -rf "$WORK/iso" "$WORK/kiwi.iso"
     mkdir -p "$WORK/iso/boot"
 
-    # Add the command line after the path of the kernel in the configuration
-    sed "s|^\([[:space:]]*\)path:\(.*\)$|\1path:\2\n\1cmdline: ktest.skip=$1|" \
-        "$ROOT/iso/boot/limine.conf" > "$WORK/iso/boot/limine.conf"
+    # Add the command line after the path of the kernel in the configuration,
+    # with the same indentation. `awk` is used instead of `sed` because a
+    # newline in a replacement is not portable (BSD sed on macOS).
+    awk -v skip="$1" '
+        { print }
+        /^[[:space:]]*path:/ {
+            match($0, /^[[:space:]]*/)
+            print substr($0, 1, RLENGTH) "cmdline: ktest.skip=" skip
+        }
+    ' "$ROOT/iso/boot/limine.conf" > "$WORK/iso/boot/limine.conf"
 
     # Copy the bootloader and the kernel inside the ISO directory
     cp                                      \
@@ -122,27 +130,60 @@ boot() {
 
     # `-no-reboot` turns a triple fault into an exit with the code 0, which is
     # not one of the codes written by the kernel.
-    timeout --foreground "${KIWI_TEST_TIMEOUT:-60}"             \
-        qemu-system-x86_64                                      \
-            -accel "${KIWI_TEST_ACCEL:-tcg}"                    \
-            -m "${KIWI_TEST_MEMORY:-128}"                       \
-            -smp "${KIWI_TEST_SMP:-4}"                          \
-            -drive format=raw,media=cdrom,file="$WORK/kiwi.iso" \
-            -device isa-debug-exit,iobase=0xf4,iosize=0x04      \
-            -serial file:"$SERIAL"                              \
-            -display none                                       \
-            -monitor none                                       \
-            -no-reboot                                          \
-            "$@" &
+    qemu-system-x86_64                                          \
+        -accel "${KIWI_TEST_ACCEL:-tcg}"                        \
+        -m "${KIWI_TEST_MEMORY:-128}"                           \
+        -smp "${KIWI_TEST_SMP:-4}"                              \
+        -drive format=raw,media=cdrom,file="$WORK/kiwi.iso"     \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04          \
+        -serial file:"$SERIAL"                                  \
+        -display none                                           \
+        -monitor none                                           \
+        -no-reboot                                              \
+        "$@" </dev/null &
     QEMU=$!
 
-    # Display the serial output while the kernel runs if requested
+    # Stop QEMU if the kernel is stuck. This watchdog replaces `timeout`, that
+    # is not available on macOS without GNU coreutils. It checks every tenth
+    # of a second whether QEMU is still running, so that it ends shortly after
+    # QEMU, and leaves a mark in the work directory so that a timeout can be
+    # told apart from another exit.
+    rm -f "$WORK/timeout"
+    (
+        LEFT=$((${KIWI_TEST_TIMEOUT:-60} * 10))
+        while kill -0 $QEMU 2>/dev/null; do
+            if [ "$LEFT" -le 0 ]; then
+                : > "$WORK/timeout"
+                kill $QEMU 2>/dev/null
+                break
+            fi
+            LEFT=$((LEFT - 1))
+            sleep 0.1
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    WATCHDOG=$!
+
+    # Display the serial output while the kernel runs if requested. `tail`
+    # is stopped once QEMU exits (`tail --pid` is not available on macOS).
+    TAIL=""
     if [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
-        tail -f --pid=$QEMU "$SERIAL" 2>/dev/null &
+        tail -f "$SERIAL" 2>/dev/null &
+        TAIL=$!
     fi
 
     STATUS=0
     wait $QEMU || STATUS=$?
+
+    wait $WATCHDOG 2>/dev/null || true
+    if [ -e "$WORK/timeout" ]; then
+        STATUS=$TIMEOUT
+    fi
+
+    if [ -n "$TAIL" ]; then
+        sleep 0.2
+        kill $TAIL 2>/dev/null || true
+        wait $TAIL 2>/dev/null || true
+    fi
 }
 
 # Displays the output of the last boot. Only the output of the tests is
@@ -151,7 +192,7 @@ boot() {
 show_output() {
     if [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
         # The output was already displayed while the kernel was running.
-        sleep 0.2
+        :
     elif grep -q "ktest:" "$SERIAL"; then
         sed -n '/ktest:/,$p' "$SERIAL" | collapse
     else
