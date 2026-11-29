@@ -5,3 +5,6 @@
 *.elf
 *.iso
 *.sys
+
+# macOS
+.DS_Store
