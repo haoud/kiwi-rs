@@ -110,7 +110,9 @@ pub unsafe fn ind(port: u16) -> u32 {
 /// and can freeze the computer if not used properly.
 #[inline]
 pub unsafe fn cli() {
-    core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    // Not `nomem`: the compiler must not move the memory accesses made while the
+    // interrupts are disabled before this instruction.
+    core::arch::asm!("cli", options(nostack, preserves_flags));
 }
 
 /// Enable interrupts on the current CPU core.
@@ -121,7 +123,9 @@ pub unsafe fn cli() {
 /// not properly handled.
 #[inline]
 pub unsafe fn sti() {
-    core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+    // Not `nomem`: the compiler must not move the memory accesses made while the
+    // interrupts are disabled after this instruction.
+    core::arch::asm!("sti", options(nostack, preserves_flags));
 }
 
 /// Halt the CPU until the next interrupt arrives. If interrupts are disabled,

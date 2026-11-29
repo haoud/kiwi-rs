@@ -95,13 +95,21 @@ impl<T> PerCpu<T> {
     /// current CPU.
     #[must_use]
     pub fn local(&'static self) -> PerCpuGuard<'static, T> {
+        // The interrupts must be disabled before getting the address of the
+        // variable. Otherwise, the thread could be preempted in between and
+        // resumed on another CPU, with a reference to the variable of the
+        // previous CPU. `irq::without` cannot be used here, since the interrupts
+        // must stay disabled until the returned guard is dropped.
+        let irq_guard = IrqGuard::new();
+
         // SAFETY: The pointer is not null and can be converted to a reference:
         // - The pointer is properly aligned for `T`
         // - The pointer points to a valid value of type `T`
         // - We don't violate any aliasing rules by creating a reference to it
         // We encapsulate the reference into a `PerCpuGuard` to ensure that
         // preemption is disabled while the reference is alive.
-        PerCpuGuard::new(unsafe { self.local_unchecked().as_ref().unwrap_unchecked() })
+        let inner = unsafe { self.local_unchecked().as_ref().unwrap_unchecked() };
+        PerCpuGuard::new(irq_guard, inner)
     }
 
     /// Get a raw pointer to the per-CPU variable for the current CPU without
@@ -131,11 +139,11 @@ pub struct PerCpuGuard<'a, T> {
 
 impl<'a, T> PerCpuGuard<'a, T> {
     #[must_use]
-    fn new(inner: &'a T) -> Self {
+    fn new(irq_guard: IrqGuard, inner: &'a T) -> Self {
         // TODO: Disable preemption
         Self {
             inner,
-            _irq_guard: IrqGuard::new(),
+            _irq_guard: irq_guard,
         }
     }
 }
