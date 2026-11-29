@@ -196,7 +196,7 @@ sudo apt install qemu-system-x86 qemu-system-gui xorriso git make build-essentia
 On macOS (Apple Silicon or Intel), install the Xcode Command Line Tools,
 [Homebrew](https://brew.sh) and `rustup`, then run `brew bundle` from the root
 of the repository to install QEMU and xorriso. A step-by-step guide for
-beginners, in French, is available in [docs/macos.md](docs/macos.md).
+beginners is available in [docs/macos.md](docs/macos.md).
 
 ### Building and Running
 
@@ -278,6 +278,8 @@ create a pull request. You can also simply open an issue with the tag
 Please make sure that `cargo clippy` (run in `kernel/`) does not report new
 warnings: the project enables the `pedantic` lints, and every `unsafe` block
 must have a `// SAFETY:` comment.
+
+All the documentation (README, `docs/`, code comments) is written in English.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

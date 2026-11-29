@@ -1,58 +1,57 @@
-# Compiler et lancer Kiwi sur macOS
+# Building and running Kiwi on macOS
 
-Ce guide part d'un Mac sans aucun outil de développement et va jusqu'au
-lancement de Kiwi dans QEMU. Il fonctionne sur les Mac **Apple Silicon**
-(puces M1, M2, M3, M4…) comme sur les Mac **Intel**. Compte environ 20 à 30
-minutes, surtout des téléchargements.
+This guide starts from a Mac with no development tools at all and ends with
+Kiwi running in QEMU. It works on **Apple Silicon** Macs (M1, M2, M3, M4…
+chips) as well as on **Intel** Macs. It takes about 20 to 30 minutes, mostly
+spent downloading.
 
-Toutes les commandes se tapent dans le **Terminal**. Pour l'ouvrir : appuie sur
-<kbd>Cmd</kbd> + <kbd>Espace</kbd>, tape `Terminal`, puis <kbd>Entrée</kbd>.
-Copie chaque bloc de commandes, colle-le dans le Terminal
-(<kbd>Cmd</kbd> + <kbd>V</kbd>) et valide avec <kbd>Entrée</kbd>.
+Every command is typed in the **Terminal**. To open it, press
+<kbd>Cmd</kbd> + <kbd>Space</kbd>, type `Terminal`, then press
+<kbd>Enter</kbd>. Copy each block of commands, paste it in the Terminal
+(<kbd>Cmd</kbd> + <kbd>V</kbd>) and press <kbd>Enter</kbd>.
 
 > [!NOTE]
-> Il faut **macOS 13 (Ventura) ou plus récent**. Pour vérifier :
-> menu  > *À propos de ce Mac*.
+> You need **macOS 13 (Ventura) or later**. To check your version, open the
+>  menu > *About This Mac*.
 
-## En résumé
+## Quick summary
 
-Pour ceux qui connaissent déjà, voici tout le guide en quelques lignes :
+If you already know your way around, here is the whole guide in a few lines:
 
 ```sh
-xcode-select --install                     # git, make, compilateur C
+xcode-select --install                     # git, make, C compiler
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 git clone https://github.com/haoud/kiwi-rs.git && cd kiwi-rs
-brew bundle                                # qemu et xorriso
+brew bundle                                # qemu and xorriso
 make run
 ```
 
-Les étapes ci-dessous expliquent chacune de ces commandes.
+The steps below explain each of these commands.
 
-## 1. Savoir quel type de Mac tu as
+## 1. Find out which kind of Mac you have
 
 ```sh
 uname -m
 ```
 
-- `arm64` : Mac **Apple Silicon**.
-- `x86_64` : Mac **Intel**.
+- `arm64`: an **Apple Silicon** Mac.
+- `x86_64`: an **Intel** Mac.
 
-La différence n'a d'importance qu'à l'étape 3 (Homebrew) et pour la vitesse de
-QEMU (voir [plus bas](#apple-silicon-et-intel)).
+The difference only matters in step 3 (Homebrew) and for the speed of QEMU
+(see [below](#apple-silicon-and-intel)).
 
-## 2. Installer les outils en ligne de commande d'Apple
+## 2. Install Apple's Command Line Tools
 
-Ils fournissent `git` (pour récupérer le code), `make` (pour lancer la
-compilation) et `clang` (un compilateur C, utilisé pour compiler l'outil du
-chargeur de démarrage Limine).
+They provide `git` (to download the code), `make` (to start the build) and
+`clang` (a C compiler, used to build the tool of the Limine bootloader).
 
 ```sh
 xcode-select --install
 ```
 
-Une fenêtre s'ouvre : clique sur **Installer** et accepte la licence. Il n'est
-pas nécessaire d'installer Xcode en entier. Une fois terminé, vérifie :
+A window opens: click **Install** and accept the license. You do not need to
+install the whole Xcode application. When it is done, check that it works:
 
 ```sh
 git --version
@@ -60,70 +59,70 @@ make --version
 ```
 
 > [!TIP]
-> Si la commande répond *« command line tools are already installed »*, ils
-> sont déjà là : passe à l'étape suivante.
+> If the command answers *"command line tools are already installed"*, you
+> already have them: go to the next step.
 
-## 3. Installer Homebrew
+## 3. Install Homebrew
 
-[Homebrew](https://brew.sh/fr/) est le gestionnaire de paquets le plus utilisé
-sur macOS : il sert à installer QEMU et xorriso, comme `apt` sous Linux.
+[Homebrew](https://brew.sh) is the most widely used package manager on macOS.
+It installs QEMU and xorriso, like `apt` does on Linux.
 
 ```sh
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
-Le script demande ton mot de passe de session (rien ne s'affiche quand tu le
-tapes, c'est normal) puis <kbd>Entrée</kbd> pour confirmer.
+The script asks for your login password (nothing is displayed while you type
+it, this is normal), then for <kbd>Enter</kbd> to confirm.
 
-**Sur un Mac Apple Silicon uniquement**, Homebrew s'installe dans
-`/opt/homebrew`, que le Terminal ne connaît pas encore. À la fin, le script
-affiche une section *« Next steps »* avec ces commandes, à lancer une fois :
+**On an Apple Silicon Mac only**, Homebrew is installed in `/opt/homebrew`,
+which the Terminal does not know about yet. At the end, the script displays a
+*"Next steps"* section with these commands. Run them once:
 
 ```sh
 echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
 eval "$(/opt/homebrew/bin/brew shellenv)"
 ```
 
-Sur un Mac Intel, Homebrew s'installe dans `/usr/local`, déjà connu : il n'y a
-rien à faire.
+On an Intel Mac, Homebrew is installed in `/usr/local`, which the Terminal
+already knows: there is nothing to do.
 
-Vérifie que tout fonctionne :
+Check that everything works:
 
 ```sh
 brew --version
 ```
 
-## 4. Installer Rust avec rustup
+## 4. Install Rust with rustup
 
-Kiwi utilise une version *nightly* précise de Rust, choisie dans
-`kernel/rust-toolchain.toml`. `rustup` la télécharge automatiquement lors de
-la première compilation, avec la cible `x86_64-unknown-none` et `rust-src`.
+Kiwi uses a specific *nightly* version of Rust, set in
+`kernel/rust-toolchain.toml`. `rustup` downloads it automatically on the first
+build, along with the `x86_64-unknown-none` target and `rust-src`.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Quand le script pose la question, tape `1` (installation par défaut) puis
-<kbd>Entrée</kbd>. Ensuite, pour que le Terminal actuel trouve `cargo` :
+When the script asks, type `1` (default installation) and press
+<kbd>Enter</kbd>. Then, so that the current Terminal finds `cargo`:
 
 ```sh
 source "$HOME/.cargo/env"
 cargo --version
 ```
 
-Les prochains Terminals le trouveront tout seuls.
+New Terminal windows will find it on their own.
 
 > [!WARNING]
-> N'installe pas Rust avec `brew install rust` : cette version ne gère pas les
-> toolchains nightly ni les cibles supplémentaires dont le noyau a besoin. Si
-> tu l'as déjà installée, retire-la avec `brew uninstall rust`.
+> Do not install Rust with `brew install rust`: that version does not support
+> the nightly toolchains or the extra targets the kernel needs. If you already
+> installed it, remove it with `brew uninstall rust`.
 
-## 5. Récupérer le code de Kiwi
+## 5. Get the code of Kiwi
 
-Range le projet dans un dossier qui n'est **pas** synchronisé avec iCloud
-(évite *Bureau* et *Documents* si « Bureau et Documents iCloud » est activé) :
-la compilation crée des milliers de fichiers dans `kernel/target`. Par
-exemple, dans `~/Developer` :
+Put the project in a folder that is **not** synced with iCloud (avoid
+*Desktop* and *Documents* if "Desktop & Documents Folders" is enabled in
+iCloud): the build creates thousands of files in `kernel/target`. For
+example, in `~/Developer`:
 
 ```sh
 mkdir -p ~/Developer
@@ -132,113 +131,111 @@ git clone https://github.com/haoud/kiwi-rs.git
 cd kiwi-rs
 ```
 
-## 6. Installer QEMU et xorriso
+## 6. Install QEMU and xorriso
 
-Depuis le dossier `kiwi-rs`, le fichier [`Brewfile`](../Brewfile) liste les
-paquets nécessaires :
+From the `kiwi-rs` folder, the [`Brewfile`](../Brewfile) lists the packages
+that are needed:
 
 ```sh
 brew bundle
 ```
 
-C'est équivalent à `brew install qemu xorriso`. QEMU émule un PC x86_64 dans
-lequel le noyau démarre, et xorriso fabrique l'image ISO amorçable.
+This is the same as `brew install qemu xorriso`. QEMU emulates an x86_64 PC in
+which the kernel boots, and xorriso creates the bootable ISO image.
 
-## 7. Compiler
+## 7. Build
 
 ```sh
 make build
 ```
 
-La première fois, c'est long (plusieurs minutes) : `rustup` télécharge la
-toolchain nightly, puis Cargo télécharge et compile les dépendances. Les fois
-suivantes, seules les modifications sont recompilées.
+The first build is slow (several minutes): `rustup` downloads the nightly
+toolchain, then Cargo downloads and builds the dependencies. After that, only
+what you changed is rebuilt.
 
-## 8. Lancer Kiwi dans QEMU
+## 8. Run Kiwi in QEMU
 
 ```sh
 make run
 ```
 
-Au premier lancement, le script télécharge et compile Limine (le chargeur de
-démarrage) dans `bin/src/limine`, puis crée l'image `bin/kiwi.iso`. Une
-fenêtre QEMU s'ouvre avec l'écran de Kiwi, et les journaux du noyau
-s'affichent dans le Terminal (QEMU redirige le port série vers lui).
+On the first run, the script downloads and builds Limine (the bootloader) in
+`bin/src/limine`, then creates the `bin/kiwi.iso` image. A QEMU window opens
+with the screen of Kiwi, and the kernel logs are displayed in the Terminal
+(QEMU redirects the serial port to it).
 
-Pour lancer la console de débogage (interface texte avec commandes) :
+To run the debug console (a text interface with commands):
 
 ```sh
 make run-debug
 ```
 
-Bon à savoir dans la fenêtre QEMU :
+Good to know in the QEMU window:
 
-- **Quitter** : ferme la fenêtre, ou appuie sur <kbd>Ctrl</kbd> + <kbd>C</kbd>
-  dans le Terminal.
-- **Libérer la souris** si QEMU l'a capturée : <kbd>Ctrl</kbd> +
+- **Quit**: close the window, or press <kbd>Ctrl</kbd> + <kbd>C</kbd> in the
+  Terminal.
+- **Release the mouse** if QEMU captured it: <kbd>Ctrl</kbd> +
   <kbd>Option</kbd> + <kbd>G</kbd>.
-- **Clavier AZERTY** : le noyau démarre en QWERTY. Dans la console de
-  débogage, tape `keyb fr`. QEMU transmet la position physique des touches
-  comme un clavier de PC : quelques symboles d'un clavier AZERTY Mac (comme
-  `@` ou `<`) ne sont pas à la même place que sur leur étiquette.
+- **Keyboard layout**: the kernel starts in US QWERTY. In the debug console,
+  type `keyb fr` for French AZERTY. QEMU sends the physical position of the
+  keys, like a PC keyboard: a few symbols of a Mac keyboard (such as `@` or
+  `<` on a French Mac keyboard) are not where their label says.
 
 > [!TIP]
-> Sur macOS, la fenêtre de QEMU utilise l'affichage natif (`cocoa`) au lieu de
-> SDL, qui n'est pas inclus dans le QEMU de Homebrew. Pour en choisir un autre :
-> `KIWI_DISPLAY=<affichage> make run`.
+> On macOS, the QEMU window uses the native display (`cocoa`) instead of SDL,
+> which is not included in the QEMU of Homebrew. To choose another one:
+> `KIWI_DISPLAY=<display> make run`.
 
-## 9. Lancer les tests
+## 9. Run the tests
 
 ```sh
 make test
 ```
 
-Les tests du noyau démarrent Kiwi dans QEMU sans fenêtre, et ceux de la console
-de débogage tournent directement sur le Mac. Voir
-[kernel/tests/README.md](../kernel/tests/README.md) pour le détail.
+The tests of the kernel boot Kiwi in QEMU without a window, and the tests of
+the debug console run directly on the Mac. See
+[kernel/tests/README.md](../kernel/tests/README.md) for the details.
 
-## Récapitulatif des commandes
+## Command summary
 
-| Commande           | Effet                                                    |
-| ------------------ | -------------------------------------------------------- |
-| `make build`       | Compile le noyau                                         |
-| `make run`         | Compile, crée l'ISO et lance Kiwi dans QEMU               |
-| `make run-debug`   | Pareil, avec la console de débogage                      |
-| `make test`        | Lance tous les tests                                     |
-| `make lint`        | Vérifie le formatage et les lints (rustfmt, clippy)      |
-| `make clean`       | Supprime les fichiers de compilation                     |
+| Command            | What it does                                        |
+| ------------------ | --------------------------------------------------- |
+| `make build`       | Build the kernel                                    |
+| `make run`         | Build, create the ISO and run Kiwi in QEMU          |
+| `make run-debug`   | The same, with the debug console                    |
+| `make test`        | Run all the tests                                   |
+| `make lint`        | Check the formatting and the lints (rustfmt, clippy)|
+| `make clean`       | Remove the build files                              |
 
-Pour mettre à jour le code plus tard : `git pull`, puis `make run`.
+To update the code later: `git pull`, then `make run`.
 
-## Apple Silicon et Intel
+## Apple Silicon and Intel
 
-Kiwi est un noyau **x86_64**. Sur un Mac Apple Silicon (ARM), QEMU ne peut pas
-utiliser la virtualisation matérielle : il émule entièrement le processeur
-(mode TCG). Ça fonctionne très bien, mais c'est plus lent qu'une vraie machine
-x86_64. Les tests sont de toute façon prévus pour ce mode, c'est aussi celui de
-l'intégration continue.
+Kiwi is an **x86_64** kernel. On an Apple Silicon (ARM) Mac, QEMU cannot use
+hardware virtualization: it emulates the whole processor (TCG mode). This
+works well, but it is slower than a real x86_64 machine. The tests are written
+for this mode anyway, and the continuous integration uses it too.
 
-La compilation, elle, est rapide sur les deux : Rust compile pour la cible
-x86_64 depuis n'importe quel Mac, avec son propre éditeur de liens
-(`rust-lld`), sans outil supplémentaire.
+Building is fast on both: Rust compiles for the x86_64 target from any Mac,
+with its own linker (`rust-lld`), without any extra tool.
 
-## En cas de problème
+## Troubleshooting
 
 | Message                                                  | Solution |
 | -------------------------------------------------------- | -------- |
-| `zsh: command not found: brew`                           | Sur Apple Silicon, lance les deux commandes `eval` de l'[étape 3](#3-installer-homebrew), puis ouvre un nouveau Terminal. |
-| `zsh: command not found: cargo`                          | Lance `source "$HOME/.cargo/env"` ou ouvre un nouveau Terminal. |
-| `xcrun: error: invalid active developer path`            | Les outils d'Apple ont été retirés (souvent après une mise à jour de macOS) : relance `xcode-select --install`. |
-| `qemu-system-x86_64: command not found` ou `xorriso: command not found` | Relance `brew bundle` depuis le dossier `kiwi-rs`. |
-| `realpath: command not found`                            | macOS est trop ancien : il faut macOS 13 ou plus récent. |
-| Erreur pendant *« Building limine... »*                  | Supprime le dossier avec `rm -rf bin/src/limine` et relance `make run`. |
-| Une erreur Rust incompréhensible après un `git pull`     | Lance `make clean`, puis recompile. |
+| `zsh: command not found: brew`                           | On Apple Silicon, run the two `eval` commands of [step 3](#3-install-homebrew), then open a new Terminal. |
+| `zsh: command not found: cargo`                          | Run `source "$HOME/.cargo/env"` or open a new Terminal. |
+| `xcrun: error: invalid active developer path`            | Apple's tools were removed (often after a macOS update): run `xcode-select --install` again. |
+| `qemu-system-x86_64: command not found` or `xorriso: command not found` | Run `brew bundle` again from the `kiwi-rs` folder. |
+| `realpath: command not found`                            | macOS is too old: you need macOS 13 or later. |
+| An error during *"Building limine..."*                   | Remove the folder with `rm -rf bin/src/limine` and run `make run` again. |
+| A confusing Rust error after a `git pull`                | Run `make clean`, then build again. |
 
-## Pour aller plus loin : un éditeur
+## Going further: an editor
 
-[Visual Studio Code](https://code.visualstudio.com/) avec l'extension
-**rust-analyzer** fonctionne directement : le dépôt contient déjà sa
-configuration dans `.vscode/`.
+[Visual Studio Code](https://code.visualstudio.com/) with the
+**rust-analyzer** extension works out of the box: the repository already
+contains its configuration in `.vscode/`.
 
 ```sh
 brew install --cask visual-studio-code
