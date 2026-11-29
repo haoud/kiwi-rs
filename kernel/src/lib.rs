@@ -72,7 +72,6 @@ macro_rules! entry_point {
 pub unsafe fn main() -> ! {
     mm::page::setup();
     mm::buddy::setup();
-    mm::heap::setup();
 
     time::timer::setup();
     scheduler::setup();

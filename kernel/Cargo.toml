@@ -28,6 +28,7 @@ macros = { path = "crates/macros" }
 
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 arrayvec = { version = "0.7", default-features = false }
+static_assertions = "1.1"
 usize_cast = "1.1"
 bitfield = "0.20.0"
 bitflags = "2.11"
@@ -43,6 +44,7 @@ all = "warn"
 kernel = { path = ".", features = ["testing"] }
 
 [dependencies]
+static_assertions = { workspace = true }
 usize_cast = { workspace = true }
 arrayvec = { workspace = true }
 bitfield = { workspace = true }
@@ -51,9 +53,6 @@ zerocopy = { workspace = true }
 console = { workspace = true, optional = true }
 macros = { workspace = true }
 log = { workspace = true }
-
-# Until we implement a slub allocator
-linked_list_allocator = { version = "0.10", default-features = false }
 
 # Scancode decoding and keyboard layouts
 pc-keyboard = "0.9"
