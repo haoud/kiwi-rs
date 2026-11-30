@@ -10,7 +10,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, LineGauge, RenderDirection, Sparkline, Widget},
+    widgets::{Block, LineGauge, RenderDirection, Sparkline, SparklineBar, Widget},
 };
 
 use crate::{
@@ -92,20 +92,30 @@ pub fn split_columns<const N: usize>(area: Rect, widths: [u16; N]) -> [Rect; N] 
 const SPARKLINE_HEIGHT: u16 = 4;
 
 /// Draws a sparkline of the most recent samples of a history that fit in the
-/// given area.
-fn render_history(history: &[u64], area: Rect, color: ratatui::style::Color, buf: &mut Buffer) {
+/// given area. The color of each sample is given by `color`.
+fn render_history(
+    history: &[u64],
+    area: Rect,
+    color: impl Fn(u64) -> ratatui::style::Color,
+    buf: &mut Buffer,
+) {
     // Fill the background of the whole area, since the sparkline only draws
     // the columns that have a sample, and draw the newest sample on the right.
     Block::new()
         .style(Style::new().bg(theme::SURFACE))
         .render(area, buf);
     let width = usize::from(area.width);
-    let recent: Vec<u64> = history.iter().rev().take(width).copied().collect();
+    let recent: Vec<SparklineBar> = history
+        .iter()
+        .rev()
+        .take(width)
+        .map(|&sample| SparklineBar::from(sample).style(Style::new().fg(color(sample))))
+        .collect();
     Sparkline::default()
         .data(recent)
         .max(1000)
         .direction(RenderDirection::RightToLeft)
-        .style(Style::new().fg(color).bg(theme::SURFACE))
+        .style(Style::new().bg(theme::SURFACE))
         .render(area, buf);
 }
 
@@ -123,6 +133,10 @@ fn render_gauge(label: Line<'_>, permille: u32, area: Rect, buf: &mut Buffer) {
 
 /// Draws a line with a label on the left and a value on the right.
 fn render_key_value(key: &str, value: &Line<'_>, area: Rect, buf: &mut Buffer) {
+    // The row may not fit in the panel if the screen is too small.
+    if area.is_empty() {
+        return;
+    }
     buf.set_span(
         area.x,
         area.y,
@@ -170,7 +184,7 @@ impl Panel for CpuPanel {
         render_key_value("average load", &value, summary, buf);
 
         let samples: Vec<u64> = stats.load_history.iter().copied().collect();
-        render_history(&samples, history, theme::TEAL, buf);
+        render_history(&samples, history, |_| theme::TEAL, buf);
 
         for (row, cpu) in cpus.rows().zip(&stats.cpus) {
             let label = Line::from(vec_spans([
@@ -185,30 +199,51 @@ impl Panel for CpuPanel {
     }
 }
 
-/// Displays the usage of the physical memory and of the kernel heap.
+/// Displays the usage of the physical memory, and the part used by the kernel.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MemoryPanel;
 
 impl MemoryPanel {
-    /// Draws the usage of a memory pool on two rows: its name with the number
-    /// of bytes used and available, then a gauge with the usage ratio.
-    fn render_pool(name: &str, usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
-        let [details, gauge] = split_rows(area, [1, 1]);
+    /// Draws the heading: the usage ratio, colored by its level, and the size
+    /// of the physical memory.
+    fn render_heading(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let permille = usage.permille();
         let value = Line::from(vec_spans([
             Span::styled(
-                format!("{}", Bytes(usage.used)),
+                format!("{}", Percent(permille)),
+                Style::new()
+                    .fg(theme::usage(permille))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", Bytes(usage.total)), theme::muted()),
+        ]));
+        render_key_value("Memory usage", &value, area, buf);
+    }
+
+    /// Draws the memory used on one row, in bytes.
+    fn render_physical(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let value = Line::from(Span::styled(
+            format!("{}", Bytes(usage.used)),
+            Style::new().fg(theme::TEXT),
+        ));
+        render_key_value("physical", &value, area, buf);
+    }
+
+    /// Draws the memory used by the kernel on one row: the share of the physical
+    /// memory that it represents, then the number of bytes, aligned with the
+    /// one of the physical memory.
+    fn render_kernel(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let value = Line::from(vec_spans([
+            Span::styled(
+                format!("({}) ", Percent(usage.kernel_permille())),
+                theme::muted(),
+            ),
+            Span::styled(
+                format!("{}", Bytes(usage.kernel)),
                 Style::new().fg(theme::TEXT),
             ),
-            Span::styled(format!(" / {}", Bytes(usage.total)), theme::muted()),
         ]));
-        render_key_value(name, &value, details, buf);
-
-        let permille = usage.permille();
-        let label = Span::styled(
-            format!("{:>6} ", Percent(permille)),
-            Style::new().fg(theme::TEXT),
-        );
-        render_gauge(Line::from(label), permille, gauge, buf);
+        render_key_value("kernel", &value, area, buf);
     }
 }
 
@@ -217,22 +252,35 @@ impl Panel for MemoryPanel {
         "Memory"
     }
 
-    /// The panel needs two rows per memory pool and two rows for the history
-    /// of the physical memory usage, separated by empty rows.
+    /// The panel needs one row for its heading, the rows of the sparkline, an
+    /// empty row, and one row each for the physical memory and the kernel.
     fn height(&self, _: &Stats, _: u16) -> u16 {
-        2 + 1 + 2 + 1 + 2
+        1 + SPARKLINE_HEIGHT + 1 + 1 + 1
     }
 
-    /// Draws the usage of the physical memory and of the kernel heap, and
-    /// the history of the usage of the physical memory.
+    /// Draws the usage ratio and the size of the physical memory, the history
+    /// of its usage colored by its level, then the memory used in total and by
+    /// the kernel.
     fn render(&self, stats: &Stats, area: Rect, buf: &mut Buffer) {
-        let [physical, _, heap, _, history] = split_rows(area, [2, 1, 2, 1, 2]);
+        let [heading, history, _, physical, kernel] =
+            split_rows(area, [1, SPARKLINE_HEIGHT, 1, 1, 1]);
 
-        Self::render_pool("physical", stats.memory, physical, buf);
-        Self::render_pool("kernel heap", stats.heap, heap, buf);
+        Self::render_heading(stats.memory, heading, buf);
 
-        let samples: Vec<u64> = stats.memory_history.iter().copied().collect();
-        render_history(&samples, history, theme::INFO, buf);
+        // A row of the sparkline has 8 levels: raise the samples that are not
+        // zero to the lowest one, so that a small usage is still visible.
+        let levels = 8 * u64::from(SPARKLINE_HEIGHT);
+        let lowest = 1000u64.div_ceil(levels);
+        let samples: Vec<u64> = stats
+            .memory_history
+            .iter()
+            .map(|&sample| if sample == 0 { 0 } else { sample.max(lowest) })
+            .collect();
+        let color = |sample| theme::usage(u32::try_from(sample).unwrap_or(u32::MAX));
+        render_history(&samples, history, color, buf);
+
+        Self::render_physical(stats.memory, physical, buf);
+        Self::render_kernel(stats.memory, kernel, buf);
     }
 }
 
@@ -373,6 +421,165 @@ impl Panel for HexDumpPanel {
                 let column = ascii_x + u16::try_from(i).unwrap_or(u16::MAX);
                 buf.set_string(column, y, ch.encode_utf8(&mut [0; 4]), style);
                 x += 3;
+            }
+        }
+    }
+}
+
+/// Tests of the memory panel.
+///
+/// The expectations come from its specification: from top to bottom, a heading
+/// with the usage and the size of the memory, the history colored by the usage,
+/// an empty row, the memory used, then the memory used by the kernel with its
+/// share of the physical memory.
+#[cfg(test)]
+mod tests {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    use super::{MemoryPanel, Panel};
+    use crate::{
+        system::{MemoryUsage, Stats},
+        theme,
+    };
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn stats(total: u64, used: u64, kernel: u64) -> Stats {
+        Stats {
+            memory: MemoryUsage {
+                total,
+                used,
+                kernel,
+            },
+            ..Stats::default()
+        }
+    }
+
+    fn draw(stats: &Stats, width: u16) -> Buffer {
+        let area = Rect::new(0, 0, width, MemoryPanel.height(stats, width));
+        let mut buf = Buffer::empty(area);
+        MemoryPanel.render(stats, area, &mut buf);
+        buf
+    }
+
+    fn rows(buf: &Buffer) -> Vec<String> {
+        let area = buf.area;
+        (area.top()..area.bottom())
+            .map(|y| {
+                (area.left()..area.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn row_of(rows: &[String], text: &str) -> usize {
+        rows.iter()
+            .position(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} not found in {rows:#?}"))
+    }
+
+    #[test]
+    fn rows_are_in_the_expected_order() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert_eq!(row_of(&rows, "Memory usage"), 0);
+        let physical = row_of(&rows, "physical");
+        assert!(rows[physical - 1].trim().is_empty(), "No empty row");
+        assert_eq!(row_of(&rows, "kernel"), physical + 1);
+        assert_eq!(rows.len(), physical + 2, "Useless rows");
+    }
+
+    #[test]
+    fn values_are_displayed() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert!(rows[0].contains("50.0%") && rows[0].trim_end().ends_with("128.0 MiB"));
+        assert!(rows[row_of(&rows, "physical")].contains("64.0 MiB"));
+        let kernel = &rows[row_of(&rows, "kernel")];
+        assert!(kernel.contains("32.0 MiB") && kernel.contains("25.0%"));
+    }
+
+    #[test]
+    fn bytes_are_aligned_on_the_right() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert!(rows[row_of(&rows, "physical")].ends_with("64.0 MiB"));
+        assert!(rows[row_of(&rows, "kernel")].ends_with("32.0 MiB"));
+    }
+
+    #[test]
+    fn usage_is_colored_by_its_level() {
+        for (used, color) in [
+            (20 * MIB, theme::SUCCESS),
+            (90 * MIB, theme::WARNING),
+            (125 * MIB, theme::ERROR),
+        ] {
+            let buf = draw(&stats(128 * MIB, used, MIB), 44);
+            let percent = (0..44).find(|&x| buf[(x, 0)].symbol() == "%").unwrap();
+            assert_eq!(buf[(percent, 0)].fg, color, "{used} bytes used");
+        }
+    }
+
+    #[test]
+    fn history_is_drawn_between_the_heading_and_the_values() {
+        let mut stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        stats.memory_history.extend([1000; 128]);
+        let rows = rows(&draw(&stats, 44));
+        let end = row_of(&rows, "physical") - 1;
+        let history: Vec<_> = (0..end).filter(|&y| rows[y].contains('█')).collect();
+        assert!(history.len() >= 4, "The history is too small");
+        assert!(history.iter().all(|&y| y > 0 && y < end));
+    }
+
+    #[test]
+    fn samples_of_the_history_are_colored_by_their_level() {
+        // From the oldest to the newest, on the right.
+        let mut stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        stats.memory_history.extend([100, 700, 950]);
+        let buf = draw(&stats, 44);
+        let bottom = buf.area.height - 4;
+        for (x, color) in [
+            (41, theme::SUCCESS),
+            (42, theme::WARNING),
+            (43, theme::ERROR),
+        ] {
+            assert_ne!(buf[(x, bottom)].symbol(), " ");
+            assert_eq!(buf[(x, bottom)].fg, color, "Column {x}");
+        }
+    }
+
+    #[test]
+    fn small_usage_is_visible_in_the_history() {
+        let mut stats = stats(128 * MIB, 3 * MIB, 3 * MIB);
+        stats.memory_history.extend([25; 128]);
+        let rows = rows(&draw(&stats, 44));
+        let end = row_of(&rows, "physical") - 1;
+        assert!(
+            rows[1..end].iter().any(|row| !row.trim().is_empty()),
+            "A usage of 2.5 % is not visible"
+        );
+    }
+
+    #[test]
+    fn labels_stay_readable_with_huge_values() {
+        let stats = stats(u64::MAX, u64::MAX, u64::MAX);
+        let rows = rows(&draw(&stats, 44));
+        row_of(&rows, "physical");
+        row_of(&rows, "kernel");
+    }
+
+    #[test]
+    fn degenerate_statistics_do_not_panic() {
+        for (total, used, kernel) in [(0, 0, 0), (0, MIB, MIB), (MIB, 2 * MIB, 3 * MIB)] {
+            draw(&stats(total, used, kernel), 44);
+        }
+    }
+
+    #[test]
+    fn any_size_can_be_drawn() {
+        let stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        for width in 1..60 {
+            for height in 0..12 {
+                let area = Rect::new(0, 0, width, height);
+                MemoryPanel.render(&stats, area, &mut Buffer::empty(area));
             }
         }
     }

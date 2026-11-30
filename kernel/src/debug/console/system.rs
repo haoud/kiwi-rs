@@ -35,14 +35,7 @@ impl System for KernelSystem {
         MemoryUsage {
             total: bytes(usable),
             used: bytes(usable.saturating_sub(stats.free.0)),
-        }
-    }
-
-    fn heap_memory(&self) -> MemoryUsage {
-        let stats = mm::heap::statistics();
-        MemoryUsage {
-            total: stats.size as u64,
-            used: stats.used as u64,
+            kernel: bytes(stats.kernel.0),
         }
     }
 

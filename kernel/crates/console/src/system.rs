@@ -5,11 +5,18 @@ use alloc::{collections::VecDeque, vec::Vec};
 
 use crate::format;
 
-/// The usage of a memory pool, in bytes.
+/// The usage of the physical memory, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MemoryUsage {
+    /// The size of the memory usable by the system.
     pub total: u64,
+
+    /// The memory that is not free, whether it is used by the kernel or not.
     pub used: u64,
+
+    /// The part of the used memory that is used by the kernel, including its
+    /// heap.
+    pub kernel: u64,
 }
 
 impl MemoryUsage {
@@ -23,6 +30,12 @@ impl MemoryUsage {
     #[must_use]
     pub fn permille(&self) -> u32 {
         format::permille(self.used, self.total)
+    }
+
+    /// Returns the share of the memory used by the kernel, in per mille.
+    #[must_use]
+    pub fn kernel_permille(&self) -> u32 {
+        format::permille(self.kernel, self.total)
     }
 }
 
@@ -54,9 +67,6 @@ pub trait System {
     /// Returns the usage of the physical memory.
     fn physical_memory(&self) -> MemoryUsage;
 
-    /// Returns the usage of the kernel heap.
-    fn heap_memory(&self) -> MemoryUsage;
-
     /// Appends the cumulated times of each online CPU to `out`.
     fn cpu_times(&self, out: &mut Vec<CpuTimes>);
 
@@ -81,7 +91,6 @@ pub const HISTORY_LENGTH: usize = 128;
 pub struct Stats {
     pub uptime: Duration,
     pub memory: MemoryUsage,
-    pub heap: MemoryUsage,
     pub threads: usize,
 
     /// The load of each CPU during the last sampling period, sorted by CPU
@@ -169,7 +178,6 @@ impl Monitor {
 
         self.stats.uptime = system.uptime();
         self.stats.memory = system.physical_memory();
-        self.stats.heap = system.heap_memory();
         self.stats.threads = system.thread_count();
 
         let (load, memory) = (self.stats.total_load(), self.stats.memory.permille());
@@ -185,4 +193,41 @@ fn push_sample(history: &mut VecDeque<u64>, sample: u64) {
         history.pop_front();
     }
     history.push_back(sample);
+}
+
+/// Tests of the memory statistics. The shares are in per mille of the usable
+/// memory.
+#[cfg(test)]
+mod tests {
+    use super::MemoryUsage;
+
+    #[test]
+    fn shares_are_relative_to_the_total() {
+        let usage = MemoryUsage {
+            total: 1000,
+            used: 500,
+            kernel: 125,
+        };
+        assert_eq!(usage.permille(), 500);
+        assert_eq!(usage.kernel_permille(), 125);
+        assert_eq!(usage.free(), 500);
+    }
+
+    #[test]
+    fn shares_of_an_empty_memory_are_zero() {
+        let usage = MemoryUsage::default();
+        assert_eq!(usage.permille(), 0);
+        assert_eq!(usage.kernel_permille(), 0);
+    }
+
+    #[test]
+    fn the_kernel_never_uses_more_than_the_used_memory() {
+        // The statistics are sampled while the memory changes.
+        let usage = MemoryUsage {
+            total: 1000,
+            used: 100,
+            kernel: 100,
+        };
+        assert!(usage.kernel_permille() <= usage.permille());
+    }
 }
