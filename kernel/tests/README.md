@@ -30,13 +30,31 @@ From the root of the repository:
 The usual Cargo options work in the `kernel` directory:
 
 ```sh
-cargo test --lib              # unit tests only
-cargo test --test scheduler   # one integration test file
-cargo test --release --lib    # unit tests of the optimized kernel
+cargo test --lib                  # unit tests only
+cargo test --test scheduler       # one integration test file
+cargo test --release --lib        # unit tests of the optimized kernel
+cargo test --lib -- buddy heap    # unit tests whose name contains `buddy` or `heap`
 ```
+
+From the root of the repository, the same filter is given with
+`make test-kernel KIWI_TEST_FILTER=buddy,heap`.
 
 Every command exits with a non-zero code if a test fails, so they can be used
 as is in a CI pipeline (no display or human interaction is needed).
+
+### Order of the tests
+
+The tests are shuffled at each run, so that a test that depends on the tests
+run before it is noticed. The seed is printed at the beginning of each test
+binary:
+
+```text
+qemu-test: seed 2263601814 (replay this order with KIWI_TEST_SEED=2263601814), 1 job(s)
+```
+
+To investigate a failure, run the tests again in the same order with
+`KIWI_TEST_SEED=2263601814`, or in the order of the compiler with
+`KIWI_TEST_SEED=none`.
 
 ## How it works
 
@@ -71,31 +89,70 @@ boots the kernel again, asking it to skip the tests already run (with
 `ktest.skip=<index>` on the command line of the kernel). Every test is thus run
 and reported, even after a failure or a hang.
 
-A test that passes only if it panics is declared with `#[ktest(should_panic)]`.
+The options of the attribute, separated by commas:
+
+| Option                              | Effect                                                         |
+|-------------------------------------|----------------------------------------------------------------|
+| `should_panic`                      | The test passes only if it panics                              |
+| `should_panic(expected = "text")`   | The test passes only if it panics with a message containing `text` |
+| `ignore`                            | The test is compiled but not run                               |
+| `fresh_boot`                        | The test is run alone, in a kernel booted only for it, after the other tests |
+| `timeout = <seconds>`               | The test fails if it runs longer (30 s by default)             |
+
+Besides `assert!`, which stops the test, `expect!`, `expect_eq!` and
+`expect_ne!` (in `kernel::test`) report a failure without stopping it: the
+test continues, and fails once it ends, with all its failures reported. Use
+them for independent checks, and `assert!` when the rest of the test depends
+on the condition.
+
+A test that fails without panicking (a failed expectation, a `should_panic`
+test that returns) does not stop the kernel: the next tests run in the same
+boot. The timeout is checked by the kernel at each tick of the timers: a
+test that exceeds it is reported, then the kernel is booted again for the
+next tests.
+
+The runner reads its options on the command line of the kernel
+(`src/test/options.rs`): `ktest.filter`, `ktest.seed`, `ktest.skip` (the
+tests already run by the previous boots), `ktest.shard` (the part of the
+tests run by this virtual machine) and `ktest.only` (a single test, for the
+tests that need a fresh boot).
 
 ### Runner
 
 Cargo runs the test binaries with `scripts/runner.sh` (the runner of the
-kernel target), which hands them to `scripts/qemu-test.sh`. This script builds
-a bootable ISO in a temporary directory (with the Limine configuration of
-`iso/boot/limine.conf`, without touching the files used by `make run`), boots
-it with `-display none`, the serial port saved to a file and the
-`isa-debug-exit` device at port `0xf4`, and displays the output of the tests
-(without the boot log). It exits with 0 if all the tests passed, 1 otherwise.
+kernel target), which hands them to `scripts/qemu-test.sh` with the arguments
+given to `cargo test` (the filters). This script builds a bootable ISO in a
+temporary directory (with the Limine configuration of `iso/boot/limine.conf`
+and the options of the runner on the command line of the kernel, without
+touching the files used by `make run`), boots it with `-display none`, the
+serial port saved to a file and the `isa-debug-exit` device at port `0xf4`,
+and displays the output of the tests (without the boot log). It exits with 0
+if all the tests passed, 1 otherwise, after a summary of the failed tests.
+
+The tests are split between `KIWI_TEST_JOBS` virtual machines run in parallel
+(shards), then the tests declared with `fresh_boot` are run, each one in its
+own virtual machine, also in parallel.
 
 | Code written by the kernel | QEMU exit code | Meaning                                           |
 |----------------------------|----------------|---------------------------------------------------|
-| `0x10`                     | 33             | All the tests have run                            |
-| `0x11`                     | 35             | A test failed: boot again after it                |
+| `0x10`                     | 33             | All the tests have run (the failed ones are reported on the serial port) |
+| `0x11`                     | 35             | A test panicked or timed out: boot again after it |
 | `0x12`                     | 37             | A test panicked as expected: boot again after it  |
-| none (timeout)             | 124            | A test hangs: reported as failed, boot again after it |
+| none (no output)           | 124            | The kernel hangs: reported as failed, boot again after the test |
 | none (triple fault)        | 0              | Reported as failed, boot again after the test     |
 
-Environment variables: `KIWI_TEST_TIMEOUT` (seconds per boot, 60 by default),
-`KIWI_TEST_SMP` (processors, 4), `KIWI_TEST_MEMORY` (MiB, 128),
-`KIWI_TEST_ACCEL` (`tcg` by default for reproducibility, `kvm` is faster) and
-`KIWI_TEST_VERBOSE` (display the whole serial output, boot log included, while
-the kernel runs).
+Environment variables:
+
+| Variable            | Default                            | Meaning                                       |
+|---------------------|------------------------------------|-----------------------------------------------|
+| `KIWI_TEST_FILTER`  | none                               | Filters separated by commas, added to the arguments of `cargo test` |
+| `KIWI_TEST_SEED`    | random                             | Seed of the order of the tests, or `none` for the order of the compiler |
+| `KIWI_TEST_JOBS`    | host processors / `KIWI_TEST_SMP`  | Virtual machines run in parallel              |
+| `KIWI_TEST_TIMEOUT` | 60                                 | Seconds without any output before a boot is considered stuck |
+| `KIWI_TEST_SMP`     | 4                                  | Processors of each virtual machine            |
+| `KIWI_TEST_MEMORY`  | 128                                | Memory of each virtual machine, in MiB        |
+| `KIWI_TEST_ACCEL`   | `tcg`                              | QEMU accelerator (`tcg` for reproducibility, `kvm` is faster) |
+| `KIWI_TEST_VERBOSE` | unset                              | Display the whole serial output, boot log included, while the kernel runs |
 
 ## Adding tests
 
@@ -160,5 +217,8 @@ seconds: group the tests of a feature in the same file.
 
 - The tests use TCG by default: timings are reproducible but not those of
   real hardware, so the time-related assertions keep a margin of one tick.
-- A hang of the kernel is only detected by the timeout of the runner.
-- The tests run in order of their name (the order chosen by the compiler).
+- A test that hangs with the interrupts disabled is only detected by the
+  watchdog of the runner (`KIWI_TEST_TIMEOUT`), which must therefore be
+  longer than the timeouts of the tests.
+- The virtual machines run in parallel share the processors of the host: a
+  time-related test may be slower than alone.
