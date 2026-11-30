@@ -993,6 +993,63 @@ mod tests {
     }
 
     #[ktest]
+    fn late_periodic_timer_keeps_its_phase() {
+        // The timer is handled 35 ms after its first deadline, with a period of
+        // 10 ms: the deadlines at +10, +20 and +30 ms are skipped, and the next
+        // one is +40 ms, the first deadline of the sequence still to come.
+        let period = Duration::from_millis(10);
+        let first = Instant::now();
+        let deadlines = Arc::new(Spinlock::new(Vec::new()));
+        let timer = Timer::new(first, TimerMode::Periodic(period), {
+            let deadlines = Arc::clone(&deadlines);
+            Box::new(move |timer: &mut Timer| deadlines.lock().push(timer.deadline))
+        });
+        let manager = TimerManager::new();
+        let guard = manager.register_timer(timer);
+        wait_until(first + Duration::from_millis(35));
+        // Once run, the timer is registered again with the timer manager of the
+        // CPU, which runs it at its next deadline.
+        manager.handle_expired_timers();
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() >= 2));
+        drop(guard);
+
+        let deadlines = deadlines.lock();
+        assert_eq!(deadlines[0], first);
+        assert_eq!(deadlines[1], first + Duration::from_millis(40));
+    }
+
+    #[ktest]
+    fn scheduled_timers_start_at_the_requested_deadline() {
+        let deadlines = Arc::new(Spinlock::new(Vec::new()));
+        let record = || {
+            let deadlines = Arc::clone(&deadlines);
+            move |timer: &mut Timer| deadlines.lock().push(timer.deadline)
+        };
+
+        let at = Instant::now() + Duration::from_millis(10);
+        let one_shot = time::timer::schedule(TimerMode::OneShot, at, record());
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() == 1));
+        assert!(Instant::now() >= at, "The timer ran before its deadline");
+        drop(one_shot);
+
+        // A periodic timer first expires one period after it is scheduled.
+        let period = Duration::from_millis(20);
+        let before = Instant::now();
+        let periodic = time::timer::schedule_periodic(period, record());
+        let after = Instant::now();
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() == 2));
+        drop(periodic);
+
+        let deadlines = deadlines.lock();
+        assert_eq!(deadlines[0], at);
+        assert!(
+            deadlines[1] >= before + period && deadlines[1] <= after + period,
+            "First deadline of a periodic timer at {:?} after it was scheduled",
+            deadlines[1].duration_since(before)
+        );
+    }
+
+    #[ktest]
     fn periodic_timer_stops_when_cancelled() {
         let count = Arc::new(AtomicUsize::new(0));
         let guard = time::timer::schedule_periodic(Duration::from_millis(5), {

@@ -317,6 +317,19 @@ mod tests {
     }
 
     #[ktest]
+    fn yield_once_is_pending_once() {
+        struct Nothing;
+        impl Wake for Nothing {
+            fn wake(self: Arc<Self>) {}
+        }
+        let waker = Waker::from(Arc::new(Nothing));
+        let mut context = Context::from_waker(&waker);
+        let mut future = core::pin::pin!(super::yield_once());
+        assert!(future.as_mut().poll(&mut context).is_pending());
+        assert!(future.as_mut().poll(&mut context).is_ready());
+    }
+
+    #[ktest]
     fn task_identifiers_are_unique() {
         let ids: BTreeSet<usize> = (0..1000)
             .map(|_| usize::from(Identifier::generate()))
