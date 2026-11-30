@@ -10,7 +10,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, LineGauge, RenderDirection, Sparkline, Widget},
+    widgets::{Block, LineGauge, RenderDirection, Sparkline, SparklineBar, Widget},
 };
 
 use crate::{
@@ -92,20 +92,30 @@ pub fn split_columns<const N: usize>(area: Rect, widths: [u16; N]) -> [Rect; N] 
 const SPARKLINE_HEIGHT: u16 = 4;
 
 /// Draws a sparkline of the most recent samples of a history that fit in the
-/// given area.
-fn render_history(history: &[u64], area: Rect, color: ratatui::style::Color, buf: &mut Buffer) {
+/// given area. The color of each sample is given by `color`.
+fn render_history(
+    history: &[u64],
+    area: Rect,
+    color: impl Fn(u64) -> ratatui::style::Color,
+    buf: &mut Buffer,
+) {
     // Fill the background of the whole area, since the sparkline only draws
     // the columns that have a sample, and draw the newest sample on the right.
     Block::new()
         .style(Style::new().bg(theme::SURFACE))
         .render(area, buf);
     let width = usize::from(area.width);
-    let recent: Vec<u64> = history.iter().rev().take(width).copied().collect();
+    let recent: Vec<SparklineBar> = history
+        .iter()
+        .rev()
+        .take(width)
+        .map(|&sample| SparklineBar::from(sample).style(Style::new().fg(color(sample))))
+        .collect();
     Sparkline::default()
         .data(recent)
         .max(1000)
         .direction(RenderDirection::RightToLeft)
-        .style(Style::new().fg(color).bg(theme::SURFACE))
+        .style(Style::new().bg(theme::SURFACE))
         .render(area, buf);
 }
 
@@ -123,6 +133,10 @@ fn render_gauge(label: Line<'_>, permille: u32, area: Rect, buf: &mut Buffer) {
 
 /// Draws a line with a label on the left and a value on the right.
 fn render_key_value(key: &str, value: &Line<'_>, area: Rect, buf: &mut Buffer) {
+    // The row may not fit in the panel if the screen is too small.
+    if area.is_empty() {
+        return;
+    }
     buf.set_span(
         area.x,
         area.y,
@@ -170,7 +184,7 @@ impl Panel for CpuPanel {
         render_key_value("average load", &value, summary, buf);
 
         let samples: Vec<u64> = stats.load_history.iter().copied().collect();
-        render_history(&samples, history, theme::TEAL, buf);
+        render_history(&samples, history, |_| theme::TEAL, buf);
 
         for (row, cpu) in cpus.rows().zip(&stats.cpus) {
             let label = Line::from(vec_spans([
@@ -185,30 +199,51 @@ impl Panel for CpuPanel {
     }
 }
 
-/// Displays the usage of the physical memory and of the kernel heap.
+/// Displays the usage of the physical memory, and the part used by the kernel.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MemoryPanel;
 
 impl MemoryPanel {
-    /// Draws the usage of a memory pool on two rows: its name with the number
-    /// of bytes used and available, then a gauge with the usage ratio.
-    fn render_pool(name: &str, usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
-        let [details, gauge] = split_rows(area, [1, 1]);
+    /// Draws the heading: the usage ratio, colored by its level, and the size
+    /// of the physical memory.
+    fn render_heading(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let permille = usage.permille();
         let value = Line::from(vec_spans([
             Span::styled(
-                format!("{}", Bytes(usage.used)),
+                format!("{}", Percent(permille)),
+                Style::new()
+                    .fg(theme::usage(permille))
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", Bytes(usage.total)), theme::muted()),
+        ]));
+        render_key_value("Memory usage", &value, area, buf);
+    }
+
+    /// Draws the memory used on one row, in bytes.
+    fn render_physical(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let value = Line::from(Span::styled(
+            format!("{}", Bytes(usage.used)),
+            Style::new().fg(theme::TEXT),
+        ));
+        render_key_value("physical", &value, area, buf);
+    }
+
+    /// Draws the memory used by the kernel on one row: the share of the physical
+    /// memory that it represents, then the number of bytes, aligned with the
+    /// one of the physical memory.
+    fn render_kernel(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
+        let value = Line::from(vec_spans([
+            Span::styled(
+                format!("({}) ", Percent(usage.kernel_permille())),
+                theme::muted(),
+            ),
+            Span::styled(
+                format!("{}", Bytes(usage.kernel)),
                 Style::new().fg(theme::TEXT),
             ),
-            Span::styled(format!(" / {}", Bytes(usage.total)), theme::muted()),
         ]));
-        render_key_value(name, &value, details, buf);
-
-        let permille = usage.permille();
-        let label = Span::styled(
-            format!("{:>6} ", Percent(permille)),
-            Style::new().fg(theme::TEXT),
-        );
-        render_gauge(Line::from(label), permille, gauge, buf);
+        render_key_value("kernel", &value, area, buf);
     }
 }
 
@@ -217,22 +252,35 @@ impl Panel for MemoryPanel {
         "Memory"
     }
 
-    /// The panel needs two rows per memory pool and two rows for the history
-    /// of the physical memory usage, separated by empty rows.
+    /// The panel needs one row for its heading, the rows of the sparkline, an
+    /// empty row, and one row each for the physical memory and the kernel.
     fn height(&self, _: &Stats, _: u16) -> u16 {
-        2 + 1 + 2 + 1 + 2
+        1 + SPARKLINE_HEIGHT + 1 + 1 + 1
     }
 
-    /// Draws the usage of the physical memory and of the kernel heap, and
-    /// the history of the usage of the physical memory.
+    /// Draws the usage ratio and the size of the physical memory, the history
+    /// of its usage colored by its level, then the memory used in total and by
+    /// the kernel.
     fn render(&self, stats: &Stats, area: Rect, buf: &mut Buffer) {
-        let [physical, _, heap, _, history] = split_rows(area, [2, 1, 2, 1, 2]);
+        let [heading, history, _, physical, kernel] =
+            split_rows(area, [1, SPARKLINE_HEIGHT, 1, 1, 1]);
 
-        Self::render_pool("physical", stats.memory, physical, buf);
-        Self::render_pool("kernel heap", stats.heap, heap, buf);
+        Self::render_heading(stats.memory, heading, buf);
 
-        let samples: Vec<u64> = stats.memory_history.iter().copied().collect();
-        render_history(&samples, history, theme::INFO, buf);
+        // A row of the sparkline has 8 levels: raise the samples that are not
+        // zero to the lowest one, so that a small usage is still visible.
+        let levels = 8 * u64::from(SPARKLINE_HEIGHT);
+        let lowest = 1000u64.div_ceil(levels);
+        let samples: Vec<u64> = stats
+            .memory_history
+            .iter()
+            .map(|&sample| if sample == 0 { 0 } else { sample.max(lowest) })
+            .collect();
+        let color = |sample| theme::usage(u32::try_from(sample).unwrap_or(u32::MAX));
+        render_history(&samples, history, color, buf);
+
+        Self::render_physical(stats.memory, physical, buf);
+        Self::render_kernel(stats.memory, kernel, buf);
     }
 }
 
