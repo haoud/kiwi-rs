@@ -75,6 +75,11 @@ pub struct Timer {
     /// deadline before its callback could run, and that are therefore skipped.
     /// See [`Timer::missed_periods`].
     missed: u64,
+
+    /// The time at which the callback being run was started, so that the
+    /// lateness and the missed periods seen by the callback are measured at
+    /// the same instant. `None` outside of the callback.
+    handled_at: Option<Instant>,
 }
 
 impl Timer {
@@ -122,6 +127,7 @@ impl Timer {
             deadline,
             callback: Some(callback),
             missed: 0,
+            handled_at: None,
         }
     }
 
@@ -132,6 +138,7 @@ impl Timer {
             if !self.guard.is_active() {
                 return;
             }
+            self.handled_at = Some(Instant::now());
 
             if let TimerMode::Periodic(period) = self.mode {
                 // The deadlines that passed while the timer was waiting to be
@@ -144,6 +151,7 @@ impl Timer {
                 // one of its guards: it is only registered again if it is
                 // still active afterwards.
                 (callback)(&mut self);
+                self.handled_at = None;
                 if self.guard.is_active() {
                     // Keep the original phase: the next deadline is the first
                     // one of the periodic sequence that is still to come, even
@@ -161,6 +169,7 @@ impl Timer {
             } else {
                 self.guard.cancel();
                 (callback)(&mut self);
+                self.handled_at = None;
                 if self.guard.is_active() {
                     // If the timer guard is still active after running the
                     // callback, it means that the timer was rearmed by the
@@ -178,8 +187,10 @@ impl Timer {
 
     /// Returns how long after its deadline the timer is handled, or zero if its
     /// deadline is still to come. In a callback, this is the delay between the
-    /// deadline of the timer and the execution of the callback, caused by the
-    /// resolution of the kernel timer or by the interrupts being disabled.
+    /// deadline of the timer and the start of the callback, caused by the
+    /// resolution of the kernel timer or by the interrupts being disabled: it
+    /// does not change while the callback runs, and is the one used to count
+    /// the missed periods.
     ///
     /// # Context
     /// Like [`Timer::missed_periods`], this is meant to be called in the
@@ -188,7 +199,9 @@ impl Timer {
     /// periodic timer returns.
     #[must_use]
     pub fn lateness(&self) -> Duration {
-        Instant::now().duration_since(self.deadline)
+        self.handled_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.deadline)
     }
 
     /// Returns, in the callback of a periodic timer, the number of periods
@@ -772,6 +785,32 @@ mod tests {
         drop(guard);
         let (lateness, missed) = seen.lock().expect("The timer did not run");
         assert_eq!(missed, lateness.as_nanos() / Timer::MIN_PERIOD.as_nanos());
+    }
+
+    #[ktest]
+    fn lateness_does_not_change_while_the_callback_runs() {
+        // The missed periods are computed from the lateness when the callback
+        // starts: a lateness measured again later in the callback could count
+        // more periods than `missed_periods`.
+        let manager = TimerManager::new();
+        let deadline = Instant::now();
+        let seen = Arc::new(Spinlock::new(None));
+        let timer = Timer::new(deadline, TimerMode::Periodic(Timer::MIN_PERIOD), {
+            let seen = Arc::clone(&seen);
+            Box::new(move |timer: &mut Timer| {
+                let before = timer.lateness();
+                wait::for_duration(Duration::from_millis(3));
+                seen.lock()
+                    .get_or_insert((before, timer.lateness(), timer.missed_periods()));
+            })
+        });
+        let guard = manager.register_timer(timer);
+        wait_until(deadline + Duration::from_millis(2));
+        manager.handle_expired_timers();
+        drop(guard);
+        let (before, after, missed) = seen.lock().expect("The timer did not run");
+        assert_eq!(before, after, "The lateness changed while the callback ran");
+        assert_eq!(missed, before.as_nanos() / Timer::MIN_PERIOD.as_nanos());
     }
 
     #[ktest]
