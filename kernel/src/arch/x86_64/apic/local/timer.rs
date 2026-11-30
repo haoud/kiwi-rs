@@ -123,4 +123,6 @@ pub fn handle_irq() {
     }
     scheduler::load::account_tick();
     time::timer::handle_expired_timers();
+    #[cfg(any(test, feature = "testing"))]
+    crate::test::check_timeout();
 }

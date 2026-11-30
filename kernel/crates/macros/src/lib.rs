@@ -126,35 +126,34 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
 ///     assert_eq!(1 + 1, 2);
 /// }
 ///
-/// #[ktest(should_panic)]
+/// #[ktest(should_panic(expected = "divide by zero"))]
 /// fn division_by_zero_panics() {
 ///     let _ = core::hint::black_box(1) / core::hint::black_box(0);
 /// }
 /// ```
 ///
-/// With `should_panic`, the test passes only if it panics.
+/// The attribute accepts these options, separated by commas:
+/// - `should_panic`: the test passes only if it panics.
+/// - `should_panic(expected = "...")`: the test passes only if it panics with
+///   a message that contains the given text.
+/// - `ignore`: the test is compiled but not run.
+/// - `fresh_boot`: the test is run alone, in a kernel booted only for it.
+/// - `timeout = <seconds>`: the time after which the test is considered stuck
+///   (see `kernel::test::DEFAULT_TIMEOUT`).
 ///
 /// The macro keeps the function as is and registers a `kernel::test::Test`
 /// describing it with the `#[test_case]` attribute of the unstable
 /// `custom_test_frameworks` feature, which collects the tests of the crate.
 ///
 /// # Panics
-/// Panics (at compile time) if the attribute has an argument other than
-/// `should_panic`, or if the function has arguments.
+/// Panics (at compile time) if the attribute has an unknown option, or if the
+/// function has arguments.
 #[proc_macro_attribute]
 pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
     let function = parse_macro_input!(item as ItemFn);
-
-    let should_panic = if attr.is_empty() {
-        false
-    } else {
-        let argument = parse_macro_input!(attr as syn::Ident);
-        if argument != "should_panic" {
-            return syn::Error::new(argument.span(), "expected `should_panic`")
-                .to_compile_error()
-                .into();
-        }
-        true
+    let options = match KtestOptions::parse(attr) {
+        Ok(options) => options,
+        Err(error) => return error.to_compile_error().into(),
     };
 
     if !function.sig.inputs.is_empty() {
@@ -162,6 +161,18 @@ pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
             .to_compile_error()
             .into();
     }
+
+    let should_panic = match options.should_panic {
+        None => quote::quote!(::kernel::test::ShouldPanic::No),
+        Some(None) => quote::quote!(::kernel::test::ShouldPanic::Yes),
+        Some(Some(expected)) => quote::quote!(::kernel::test::ShouldPanic::WithMessage(#expected)),
+    };
+    let ignore = options.ignore;
+    let fresh_boot = options.fresh_boot;
+    let timeout = match options.timeout {
+        Some(seconds) => quote::quote!(::kernel::time::duration::Duration::from_secs(#seconds)),
+        None => quote::quote!(::kernel::test::DEFAULT_TIMEOUT),
+    };
 
     // The test is described by a static, registered with `#[test_case]`. It
     // refers to the kernel as `::kernel`, which the kernel crate itself also
@@ -177,6 +188,103 @@ pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
             name: concat!(module_path!(), "::", stringify!(#name)),
             function: #name,
             should_panic: #should_panic,
+            ignore: #ignore,
+            fresh_boot: #fresh_boot,
+            timeout: #timeout,
         };
     ))
+}
+
+/// The options of the `#[ktest]` attribute.
+#[derive(Default)]
+struct KtestOptions {
+    /// `None` without `should_panic`, `Some(None)` with `should_panic`, and
+    /// `Some(Some(text))` with `should_panic(expected = "text")`.
+    should_panic: Option<Option<syn::LitStr>>,
+    ignore: bool,
+    fresh_boot: bool,
+    timeout: Option<syn::LitInt>,
+}
+
+impl KtestOptions {
+    fn parse(attr: TokenStream) -> syn::Result<Self> {
+        use syn::parse::Parser;
+        let metas = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
+            .parse(attr)?;
+        let mut options = Self::default();
+        for meta in metas {
+            let path = meta.path();
+            let duplicated = || syn::Error::new_spanned(path, "duplicated option");
+            if path.is_ident("should_panic") {
+                if options.should_panic.is_some() {
+                    return Err(duplicated());
+                }
+                options.should_panic = Some(match &meta {
+                    syn::Meta::Path(_) => None,
+                    syn::Meta::List(list) => {
+                        let value: syn::MetaNameValue = list.parse_args()?;
+                        if !value.path.is_ident("expected") {
+                            return Err(syn::Error::new_spanned(value.path, "expected `expected`"));
+                        }
+                        match value.value {
+                            syn::Expr::Lit(syn::ExprLit {
+                                lit: syn::Lit::Str(text),
+                                ..
+                            }) => Some(text),
+                            other => {
+                                return Err(syn::Error::new_spanned(other, "expected a string"));
+                            }
+                        }
+                    }
+                    syn::Meta::NameValue(_) => {
+                        return Err(syn::Error::new_spanned(
+                            meta,
+                            "expected `should_panic` or `should_panic(expected = \"...\")`",
+                        ));
+                    }
+                });
+            } else if path.is_ident("ignore") || path.is_ident("fresh_boot") {
+                let flag = if path.is_ident("ignore") {
+                    &mut options.ignore
+                } else {
+                    &mut options.fresh_boot
+                };
+                if !matches!(meta, syn::Meta::Path(_)) {
+                    return Err(syn::Error::new_spanned(meta, "this option takes no value"));
+                }
+                if *flag {
+                    return Err(duplicated());
+                }
+                *flag = true;
+            } else if path.is_ident("timeout") {
+                if options.timeout.is_some() {
+                    return Err(duplicated());
+                }
+                match meta {
+                    syn::Meta::NameValue(syn::MetaNameValue {
+                        value:
+                            syn::Expr::Lit(syn::ExprLit {
+                                lit: syn::Lit::Int(seconds),
+                                ..
+                            }),
+                        ..
+                    }) if seconds.base10_parse::<u64>().is_ok_and(|s| s > 0) => {
+                        options.timeout = Some(seconds);
+                    }
+                    other => {
+                        return Err(syn::Error::new_spanned(
+                            other,
+                            "expected `timeout = <seconds>`, with a positive number of seconds",
+                        ));
+                    }
+                }
+            } else {
+                return Err(syn::Error::new_spanned(
+                    path,
+                    "expected `should_panic`, `ignore`, `fresh_boot` or `timeout`",
+                ));
+            }
+        }
+        Ok(options)
+    }
 }
