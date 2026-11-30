@@ -779,6 +779,29 @@ mod tests {
         assert_eq!(Step::forward_checked(Order::new(0), 300), None);
     }
 
+    #[ktest]
+    fn steps_between_orders_follow_the_step_contract() {
+        // `Step::steps_between(a, b)` is `(n, Some(n))` when `b` is `n` steps
+        // after `a`, and `(0, None)` when `b` is before `a` (see the
+        // documentation of `core::iter::Step`).
+        assert_eq!(
+            Step::steps_between(&Order::new(2), &Order::new(5)),
+            (3, Some(3))
+        );
+        assert_eq!(
+            Step::steps_between(&Order::new(4), &Order::new(4)),
+            (0, Some(0))
+        );
+        assert_eq!(
+            Step::steps_between(&Order::new(5), &Order::new(2)),
+            (0, None)
+        );
+        assert_eq!(
+            (Order::new(1)..Order::MAX).size_hint().1,
+            Some(BUCKET_COUNT - 2)
+        );
+    }
+
     /// Creates a node on the heap (it is never freed).
     fn node(order: u8) -> NonNull<FreeListNode> {
         NonNull::from(Box::leak(Box::new(FreeListNode::new(Order::new(order)))))
