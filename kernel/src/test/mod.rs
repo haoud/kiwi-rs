@@ -16,6 +16,13 @@
 //!
 //! A test is a function annotated with `#[ktest]`, which panics when it
 //! fails, or with `#[ktest(should_panic)]` if it passes only if it panics.
+//!
+//! TODO: The tests run one after the other, but not alone: the other CPUs keep
+//! running the scheduler, with the threads left by the previous tests, and all
+//! the tests share the state of the same kernel. A test that looks at a global
+//! state (free pages, usage of the heap...) or that exhausts the memory is thus
+//! not predictable. Allow a test to run alone on the machine, with the other
+//! CPUs stopped, and after a fresh boot if it needs it.
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub use macros::ktest;

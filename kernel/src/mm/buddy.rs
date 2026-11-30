@@ -912,6 +912,8 @@ mod tests {
         }
     }
 
+    // TODO: This test is not predictable, since the other CPUs may use the memory
+    // meanwhile: see `crate::test`.
     #[ktest]
     fn buddy_allocation_is_accounted() {
         let order = Order::new(3);
@@ -927,6 +929,8 @@ mod tests {
         assert_eq!(after.kernel, before.kernel);
     }
 
+    // TODO: This test is not predictable, since the other CPUs may use the memory
+    // meanwhile: see `crate::test`.
     #[ktest]
     fn buddy_free_gives_back_all_the_memory() {
         // The vector is allocated before counting the free pages: the kernel
@@ -999,6 +1003,8 @@ mod tests {
         super::free(physical);
     }
 
+    // TODO: This test is not predictable, since the other CPUs may use the memory
+    // meanwhile: see `crate::test`.
     #[ktest]
     fn buddy_exhaustion_returns_none_then_recovers() {
         // The vector is allocated before counting the free pages: since it is
