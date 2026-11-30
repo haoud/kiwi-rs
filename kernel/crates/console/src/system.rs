@@ -194,3 +194,40 @@ fn push_sample(history: &mut VecDeque<u64>, sample: u64) {
     }
     history.push_back(sample);
 }
+
+/// Tests of the memory statistics. The shares are in per mille of the usable
+/// memory.
+#[cfg(test)]
+mod tests {
+    use super::MemoryUsage;
+
+    #[test]
+    fn shares_are_relative_to_the_total() {
+        let usage = MemoryUsage {
+            total: 1000,
+            used: 500,
+            kernel: 125,
+        };
+        assert_eq!(usage.permille(), 500);
+        assert_eq!(usage.kernel_permille(), 125);
+        assert_eq!(usage.free(), 500);
+    }
+
+    #[test]
+    fn shares_of_an_empty_memory_are_zero() {
+        let usage = MemoryUsage::default();
+        assert_eq!(usage.permille(), 0);
+        assert_eq!(usage.kernel_permille(), 0);
+    }
+
+    #[test]
+    fn the_kernel_never_uses_more_than_the_used_memory() {
+        // The statistics are sampled while the memory changes.
+        let usage = MemoryUsage {
+            total: 1000,
+            used: 100,
+            kernel: 100,
+        };
+        assert!(usage.kernel_permille() <= usage.permille());
+    }
+}

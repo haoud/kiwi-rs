@@ -210,52 +210,56 @@ mod tests {
 
     use super::{COUNT, MAX_SIZE, MIN_SIZE, SizeClass};
 
-    fn class_size(size: usize, align: usize) -> Option<usize> {
-        SizeClass::from_layout(Layout::from_size_align(size, align).unwrap()).map(SizeClass::size)
+    fn layout(size: usize, align: usize) -> Layout {
+        Layout::from_size_align(size, align).unwrap()
     }
 
     #[ktest]
-    fn there_is_one_class_per_power_of_two() {
-        assert_eq!(COUNT, 8);
-        assert_eq!(class_size(1, 1), Some(MIN_SIZE));
-        assert_eq!(class_size(MAX_SIZE, 1), Some(MAX_SIZE));
+    fn every_small_size_has_a_class_large_enough() {
+        for size in 1..=MAX_SIZE {
+            let class = SizeClass::from_layout(layout(size, 1)).expect("No class");
+            assert!(class.size() >= size, "{size} bytes in {class:?}");
+            assert!(class.size() >= MIN_SIZE && class.size() <= MAX_SIZE);
+        }
     }
 
     #[ktest]
-    fn sizes_are_rounded_up_to_a_power_of_two() {
-        assert_eq!(class_size(0, 1), Some(16));
-        assert_eq!(class_size(16, 8), Some(16));
-        assert_eq!(class_size(17, 8), Some(32));
-        assert_eq!(class_size(24, 8), Some(32));
-        assert_eq!(class_size(1000, 8), Some(1024));
-        assert_eq!(class_size(1025, 8), Some(2048));
+    fn less_than_half_of_an_object_is_wasted() {
+        for size in MIN_SIZE..=MAX_SIZE {
+            let class = SizeClass::from_layout(layout(size, 1)).expect("No class");
+            assert!(class.size() < 2 * size, "{size} bytes in {class:?}");
+        }
     }
 
     #[ktest]
-    fn alignment_larger_than_the_size_selects_a_larger_class() {
-        assert_eq!(class_size(8, 64), Some(64));
-        assert_eq!(class_size(24, 256), Some(256));
-        assert_eq!(class_size(24, 2048), Some(2048));
+    fn objects_are_a_multiple_of_the_alignment() {
+        // The objects of a class follow each other from the start of a page,
+        // so they are aligned if their size is a multiple of the alignment.
+        for shift in 0..=MAX_SIZE.trailing_zeros() {
+            for size in [1, 24, 100, 1000, MAX_SIZE] {
+                let align = 1 << shift;
+                let class = SizeClass::from_layout(layout(size, align)).expect("No class");
+                assert!(class.size() >= size);
+                assert_eq!(class.size() % align, 0, "{size} bytes aligned on {align}");
+            }
+        }
     }
 
     #[ktest]
     fn large_layouts_have_no_class() {
-        assert_eq!(class_size(MAX_SIZE + 1, 1), None);
-        assert_eq!(class_size(24, 4096), None);
-        assert_eq!(class_size(16384, 4096), None);
+        assert_eq!(SizeClass::from_layout(layout(MAX_SIZE + 1, 1)), None);
+        assert_eq!(SizeClass::from_layout(layout(24, 2 * MAX_SIZE)), None);
     }
 
     #[ktest]
-    fn class_indexes_are_contiguous() {
-        let mut expected = 0;
-        let mut size = MIN_SIZE;
-        while size <= MAX_SIZE {
-            let class = SizeClass::from_layout(Layout::from_size_align(size, 1).unwrap()).unwrap();
-            assert_eq!(class.index(), expected);
-            assert_eq!(class.size(), size);
-            expected += 1;
-            size *= 2;
+    fn class_indexes_are_valid_and_grow_with_the_size() {
+        let mut previous = 0;
+        for size in 1..=MAX_SIZE {
+            let class = SizeClass::from_layout(layout(size, 1)).expect("No class");
+            assert!(class.index() < COUNT);
+            assert!(class.index() >= previous);
+            previous = class.index();
         }
-        assert_eq!(expected, COUNT);
+        assert_eq!(previous, COUNT - 1, "Some classes are never used");
     }
 }

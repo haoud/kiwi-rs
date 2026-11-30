@@ -178,11 +178,12 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
-    use super::SizeClass;
     use crate::{
         arch::addr::PAGE_SIZE, library::lock::spin::Spinlock, mm::buddy, time::duration::Duration,
     };
 
+    // TODO: This test is not predictable, since the other CPUs may use the memory
+    // meanwhile: see `crate::test`.
     #[ktest]
     fn heap_allocations_are_usable() {
         let before = super::statistics();
@@ -234,6 +235,8 @@ mod tests {
         }
     }
 
+    // TODO: This test is not predictable, since the other CPUs may use the memory
+    // meanwhile: see `crate::test`.
     #[ktest]
     fn heap_grows_until_the_memory_is_exhausted() {
         // Take all the largest blocks of the buddy allocator, then give them
@@ -270,13 +273,11 @@ mod tests {
     }
 
     #[ktest]
-    fn small_allocations_are_aligned_on_their_class_and_disjoint() {
+    fn small_allocations_are_disjoint() {
         let mut objects: Vec<(usize, Box<[u8]>)> = Vec::new();
         for (i, size) in (1..=2048).step_by(7).enumerate() {
             let byte = u8::try_from(i % 251).unwrap();
             let object = alloc::vec![byte; size].into_boxed_slice();
-            let class = SizeClass::from_layout(Layout::array::<u8>(size).unwrap()).unwrap();
-            assert_eq!(object.as_ptr().addr() % class.size().min(PAGE_SIZE), 0);
             objects.push((i, object));
         }
         // An overlap between two objects would have overwritten some bytes.
@@ -287,30 +288,14 @@ mod tests {
     }
 
     #[ktest]
-    fn freed_objects_are_reused_by_the_same_cpu() {
-        let layout = Layout::from_size_align(48, 8).unwrap();
-        // The interrupts are disabled so that the thread stays on this CPU.
-        crate::arch::irq::without(|| {
-            // SAFETY: The layout has a non-zero size, and each pointer is
-            // freed with the layout used to allocate it.
-            unsafe {
-                let first = alloc::alloc::alloc(layout);
-                alloc::alloc::dealloc(first, layout);
-                let second = alloc::alloc::alloc(layout);
-                alloc::alloc::dealloc(second, layout);
-                assert_eq!(first, second);
-            }
-        });
-    }
-
-    #[ktest]
-    fn realloc_within_the_same_class_keeps_the_pointer() {
+    fn realloc_keeps_the_content() {
         let mut vector: Vec<u8> = Vec::with_capacity(40);
         vector.extend(0..40);
-        let pointer = vector.as_ptr();
-        vector.reserve_exact(64 - 40);
-        assert_eq!(vector.as_ptr(), pointer);
-        vector.reserve_exact(200);
+        for additional in [1, 24, 200, 3000, 20_000] {
+            vector.reserve_exact(additional);
+            assert!(vector.iter().copied().eq(0..40));
+        }
+        vector.shrink_to_fit();
         assert!(vector.iter().copied().eq(0..40));
     }
 

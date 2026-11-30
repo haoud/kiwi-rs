@@ -425,3 +425,162 @@ impl Panel for HexDumpPanel {
         }
     }
 }
+
+/// Tests of the memory panel.
+///
+/// The expectations come from its specification: from top to bottom, a heading
+/// with the usage and the size of the memory, the history colored by the usage,
+/// an empty row, the memory used, then the memory used by the kernel with its
+/// share of the physical memory.
+#[cfg(test)]
+mod tests {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    use super::{MemoryPanel, Panel};
+    use crate::{
+        system::{MemoryUsage, Stats},
+        theme,
+    };
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn stats(total: u64, used: u64, kernel: u64) -> Stats {
+        Stats {
+            memory: MemoryUsage {
+                total,
+                used,
+                kernel,
+            },
+            ..Stats::default()
+        }
+    }
+
+    fn draw(stats: &Stats, width: u16) -> Buffer {
+        let area = Rect::new(0, 0, width, MemoryPanel.height(stats, width));
+        let mut buf = Buffer::empty(area);
+        MemoryPanel.render(stats, area, &mut buf);
+        buf
+    }
+
+    fn rows(buf: &Buffer) -> Vec<String> {
+        let area = buf.area;
+        (area.top()..area.bottom())
+            .map(|y| {
+                (area.left()..area.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn row_of(rows: &[String], text: &str) -> usize {
+        rows.iter()
+            .position(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} not found in {rows:#?}"))
+    }
+
+    #[test]
+    fn rows_are_in_the_expected_order() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert_eq!(row_of(&rows, "Memory usage"), 0);
+        let physical = row_of(&rows, "physical");
+        assert!(rows[physical - 1].trim().is_empty(), "No empty row");
+        assert_eq!(row_of(&rows, "kernel"), physical + 1);
+        assert_eq!(rows.len(), physical + 2, "Useless rows");
+    }
+
+    #[test]
+    fn values_are_displayed() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert!(rows[0].contains("50.0%") && rows[0].trim_end().ends_with("128.0 MiB"));
+        assert!(rows[row_of(&rows, "physical")].contains("64.0 MiB"));
+        let kernel = &rows[row_of(&rows, "kernel")];
+        assert!(kernel.contains("32.0 MiB") && kernel.contains("25.0%"));
+    }
+
+    #[test]
+    fn bytes_are_aligned_on_the_right() {
+        let rows = rows(&draw(&stats(128 * MIB, 64 * MIB, 32 * MIB), 44));
+        assert!(rows[row_of(&rows, "physical")].ends_with("64.0 MiB"));
+        assert!(rows[row_of(&rows, "kernel")].ends_with("32.0 MiB"));
+    }
+
+    #[test]
+    fn usage_is_colored_by_its_level() {
+        for (used, color) in [
+            (20 * MIB, theme::SUCCESS),
+            (90 * MIB, theme::WARNING),
+            (125 * MIB, theme::ERROR),
+        ] {
+            let buf = draw(&stats(128 * MIB, used, MIB), 44);
+            let percent = (0..44).find(|&x| buf[(x, 0)].symbol() == "%").unwrap();
+            assert_eq!(buf[(percent, 0)].fg, color, "{used} bytes used");
+        }
+    }
+
+    #[test]
+    fn history_is_drawn_between_the_heading_and_the_values() {
+        let mut stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        stats.memory_history.extend([1000; 128]);
+        let rows = rows(&draw(&stats, 44));
+        let end = row_of(&rows, "physical") - 1;
+        let history: Vec<_> = (0..end).filter(|&y| rows[y].contains('█')).collect();
+        assert!(history.len() >= 4, "The history is too small");
+        assert!(history.iter().all(|&y| y > 0 && y < end));
+    }
+
+    #[test]
+    fn samples_of_the_history_are_colored_by_their_level() {
+        // From the oldest to the newest, on the right.
+        let mut stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        stats.memory_history.extend([100, 700, 950]);
+        let buf = draw(&stats, 44);
+        let bottom = buf.area.height - 4;
+        for (x, color) in [
+            (41, theme::SUCCESS),
+            (42, theme::WARNING),
+            (43, theme::ERROR),
+        ] {
+            assert_ne!(buf[(x, bottom)].symbol(), " ");
+            assert_eq!(buf[(x, bottom)].fg, color, "Column {x}");
+        }
+    }
+
+    #[test]
+    fn small_usage_is_visible_in_the_history() {
+        let mut stats = stats(128 * MIB, 3 * MIB, 3 * MIB);
+        stats.memory_history.extend([25; 128]);
+        let rows = rows(&draw(&stats, 44));
+        let end = row_of(&rows, "physical") - 1;
+        assert!(
+            rows[1..end].iter().any(|row| !row.trim().is_empty()),
+            "A usage of 2.5 % is not visible"
+        );
+    }
+
+    #[test]
+    fn labels_stay_readable_with_huge_values() {
+        let stats = stats(u64::MAX, u64::MAX, u64::MAX);
+        let rows = rows(&draw(&stats, 44));
+        row_of(&rows, "physical");
+        row_of(&rows, "kernel");
+    }
+
+    #[test]
+    fn degenerate_statistics_do_not_panic() {
+        for (total, used, kernel) in [(0, 0, 0), (0, MIB, MIB), (MIB, 2 * MIB, 3 * MIB)] {
+            draw(&stats(total, used, kernel), 44);
+        }
+    }
+
+    #[test]
+    fn any_size_can_be_drawn() {
+        let stats = stats(128 * MIB, 64 * MIB, 32 * MIB);
+        for width in 1..60 {
+            for height in 0..12 {
+                let area = Rect::new(0, 0, width, height);
+                MemoryPanel.render(&stats, area, &mut Buffer::empty(area));
+            }
+        }
+    }
+}
