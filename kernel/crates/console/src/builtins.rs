@@ -133,34 +133,35 @@ fn history(ctx: &mut Context<'_>, _: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Displays the usage of the physical memory and of the kernel heap, with the
-/// usage ratio colored according to its level.
+/// Displays the usage of the physical memory, with the usage ratio colored
+/// according to its level, and the part of it used by the kernel.
 fn mem(ctx: &mut Context<'_>, _: &[&str]) -> Result<(), Error> {
-    let pools = [
-        ("Physical memory", ctx.system.physical_memory()),
-        ("Kernel heap", ctx.system.heap_memory()),
-    ];
+    let memory = ctx.system.physical_memory();
 
     ctx.out.write_colored(
         theme::INFO,
         format_args!(
-            "{:<16} {:>11} {:>11} {:>11} {:>7}\n",
-            "Pool", "Total", "Used", "Free", "Usage"
+            "{:>11} {:>11} {:>11} {:>7}\n",
+            "Total", "Used", "Free", "Usage"
         ),
     );
-    for (name, usage) in pools {
-        _ = write!(
-            ctx.out,
-            "{name:<16} {:>11} {:>11} {:>11} ",
-            Bytes(usage.total),
-            Bytes(usage.used),
-            Bytes(usage.free()),
-        );
-        ctx.out.write_colored(
-            theme::usage(usage.permille()),
-            format_args!("{:>7}\n", Percent(usage.permille())),
-        );
-    }
+    _ = write!(
+        ctx.out,
+        "{:>11} {:>11} {:>11} ",
+        Bytes(memory.total),
+        Bytes(memory.used),
+        Bytes(memory.free()),
+    );
+    ctx.out.write_colored(
+        theme::usage(memory.permille()),
+        format_args!("{:>7}\n", Percent(memory.permille())),
+    );
+    _ = writeln!(
+        ctx.out,
+        "Used by the kernel, heap included: {} ({})",
+        Bytes(memory.kernel),
+        Percent(memory.kernel_permille()),
+    );
     Ok(())
 }
 
