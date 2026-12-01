@@ -1074,6 +1074,12 @@ mod tests {
                 dot + 1
             );
         }
+        // Each dot is a square in the middle of its 4x4 cell.
+        for (dot, &(column, row)) in cells.iter().enumerate() {
+            let ch = char::from_u32(0x2800 + (1 << dot)).unwrap();
+            let (x, y) = (column * 4, row * 4);
+            assert_rectangle(&font, ch, (x + 1, y + 1, x + 3, y + 3));
+        }
         let all = pixels(&font.glyph('\u{28FF}').unwrap());
         let cells_drawn: BTreeSet<_> = all.iter().map(|&(x, y)| (x / 4, y / 4)).collect();
         assert_eq!(cells_drawn.len(), 8);
@@ -1113,6 +1119,73 @@ mod tests {
             (0..16).all(|y| heavy.is_set(3, y)),
             "The heavy line does not cover the light one"
         );
+
+        // 3 pixels thick, centered on the light lines of a 8x16 cell (row 7
+        // and column 3, where the console fonts draw them).
+        assert_rectangle(&font, '━', (0, 6, 8, 9));
+        assert_rectangle(&font, '┃', (2, 0, 5, 16));
+    }
+
+    #[ktest]
+    fn heavy_lines_of_the_font_are_kept() {
+        // The font has its own heavy lines, different from the light ones:
+        // they are not approximations and must not be replaced.
+        let table: [&[u8]; 4] = [
+            "─".as_bytes(),
+            "━".as_bytes(),
+            "│".as_bytes(),
+            "┃".as_bytes(),
+        ];
+        let mut font = Font::parse(psf2(8, 16, 4, Some(&table))).unwrap();
+        font.synthesize_missing();
+        assert_eq!(
+            rows(&font.glyph('━').unwrap()).concat(),
+            test_bitmap(1, 1, 16)
+        );
+        assert_eq!(
+            rows(&font.glyph('┃').unwrap()).concat(),
+            test_bitmap(3, 1, 16)
+        );
+    }
+
+    #[ktest]
+    fn synthesized_glyphs_leave_the_padding_bits_clear() {
+        // The rows of a 6 pixels wide glyph are padded to a byte: the 2 bits
+        // after the last pixel must stay clear, like in the glyphs of a font,
+        // even for the patterns that would continue past the last pixel.
+        let font = synthesized(6, 12);
+        for ch in ('\u{2580}'..='\u{259F}').chain('\u{2800}'..='\u{28FF}') {
+            let glyph = font.glyph(ch).unwrap();
+            for y in 0..12 {
+                assert_eq!(glyph.row(y)[0] & 0b11, 0, "Padding of {ch:?}, row {y}");
+            }
+        }
+        for y in 0..12 {
+            assert_eq!(font.glyph('█').unwrap().row(y), [0b1111_1100]);
+        }
+    }
+
+    #[ktest]
+    fn rows_of_wide_glyphs_have_several_bytes() {
+        let font = Font::parse(psf2(16, 4, 2, None)).unwrap();
+        let glyph = font.glyph('\u{1}').unwrap();
+        let bitmap = test_bitmap(1, 2, 4);
+        for y in 0..4 {
+            assert_eq!(glyph.row(y), &bitmap[y * 2..y * 2 + 2], "Row {y}");
+        }
+    }
+
+    #[ktest]
+    fn first_character_after_latin_1_has_its_glyph() {
+        // U+0100 is the first character that is not in the Latin-1 table of
+        // the font, but in the list of the other characters.
+        let table: [&[u8]; 2] = ["A".as_bytes(), "\u{100}".as_bytes()];
+        let font = Font::parse(psf2(8, 8, 2, Some(&table))).unwrap();
+        assert_eq!(
+            rows(&font.glyph('\u{100}').unwrap()).concat(),
+            test_bitmap(1, 1, 8)
+        );
+        assert!(font.glyph('\u{101}').is_none());
     }
 
     #[ktest]
