@@ -3,12 +3,9 @@ use core::cell::Cell;
 use macros::{init, per_cpu};
 
 use crate::{
-    arch::{
+    arch::x86_64::{
         self,
-        x86_64::{
-            self,
-            apic::{self, local::Register},
-        },
+        apic::{self, local::Register},
     },
     config, scheduler,
     time::{self, TimerFrequency, duration::Duration},
@@ -118,7 +115,17 @@ fn read_current_count() -> u32 {
 /// registered it.
 pub fn handle_irq() {
     apic::local::signal_eoi();
-    if arch::smp::is_bsp() {
+    // The tests running alone park the other CPUs here, and may ask another
+    // CPU to count the jiffies while the bootstrap processor is parked.
+    #[cfg(any(test, feature = "testing"))]
+    let keeps_time = match crate::test::exclusive::on_tick() {
+        crate::test::exclusive::Tick::CountJiffies => true,
+        crate::test::exclusive::Tick::Handle => false,
+        crate::test::exclusive::Tick::Ignore => return,
+    };
+    #[cfg(not(any(test, feature = "testing")))]
+    let keeps_time = crate::arch::smp::is_bsp();
+    if keeps_time {
         time::jiffies::increment_jiffies();
     }
     scheduler::load::account_tick();

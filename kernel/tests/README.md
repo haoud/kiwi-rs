@@ -78,8 +78,17 @@ the compiler collects and gives to `kernel::test::runner`.
 
 The runner is started in a kernel thread, while the bootstrap processor runs
 the scheduler like in the real kernel: the tests run with the interrupts
-enabled, the timers ticking and all the processors scheduling threads. Each
-test is a function that panics when it fails. When all the tests have run,
+enabled and the timers ticking. Each test is a function that panics when it
+fails.
+
+By default, a test runs alone on the machine: while it runs, the other
+processors are parked in their timer interrupt (`src/test/exclusive.rs`), and
+only one processor runs the test and the threads it spawns. The global state
+of the kernel (free pages, usage of the heap, threads) can therefore only be
+changed by the test itself, and a test can compare it exactly before and
+after. A test that needs several processors (a lock contended between
+processors, threads spread over the processors) is declared with
+`#[ktest(smp)]`: the other processors keep running while it runs. When all the tests have run,
 the kernel writes a code to the `isa-debug-exit` device of QEMU, which stops
 the virtual machine with this code.
 
@@ -98,6 +107,7 @@ The options of the attribute, separated by commas:
 | `ignore`                            | The test is compiled but not run                               |
 | `fresh_boot`                        | The test is run alone, in a kernel booted only for it, after the other tests |
 | `timeout = <seconds>`               | The test fails if it runs longer (30 s by default)             |
+| `smp`                               | The other processors keep running while the test runs          |
 
 Besides `assert!`, which stops the test, `expect!`, `expect_eq!` and
 `expect_ne!` (in `kernel::test`) report a failure without stopping it: the
@@ -188,8 +198,9 @@ mod tests {
 
 `crate::test::wait` provides helpers to wait for a condition with a timeout,
 and `crate::scheduler::spawn` runs code in other threads (on other
-processors). The state of the kernel is shared by all the unit tests: a test
-must not rely on the order of the tests, and must give back what it takes
+processors with `smp`). The state of the kernel is shared by all the tests of
+a binary: a test must not rely on the order of the tests (which is shuffled),
+and must give back what it takes
 (memory, framebuffer...). In the console crate, the tests are standard host
 tests using `#[test]`.
 

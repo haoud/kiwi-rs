@@ -140,6 +140,7 @@ mod tests {
             ignore,
             fresh_boot,
             timeout: Duration::from_secs(1),
+            smp: false,
         }
     }
 

@@ -25,11 +25,8 @@
 //! therefore run, and reported, even after a failure. A failed expectation or
 //! a timeout does not need a new boot when the kernel can still report it.
 //!
-//! TODO: The tests run one after the other, but not alone: the other CPUs keep
-//! running the scheduler, with the threads left by the previous tests, and all
-//! the tests share the state of the same kernel. A test that looks at a global
-//! state (free pages, usage of the heap...) is thus not predictable. Allow a
-//! test to run alone on the machine, with the other CPUs stopped.
+//! A test runs alone on the machine: the other CPUs are parked while it runs
+//! (see [`exclusive`]), unless it is declared with `#[ktest(smp)]`.
 //!
 //! TODO: Audit the tests with mutation testing (e.g. `cargo-mutants`, which
 //! works with this runner since `cargo test` fails when a test fails): a test
@@ -47,6 +44,7 @@ pub use macros::ktest;
 
 pub use crate::{expect, expect_eq, expect_ne};
 
+pub mod exclusive;
 pub mod options;
 pub mod qemu;
 pub mod wait;
@@ -76,6 +74,10 @@ pub struct Test {
 
     /// The time after which the test is considered stuck.
     pub timeout: Duration,
+
+    /// Whether the test needs the other CPUs. Otherwise, they are parked
+    /// while it runs (see [`exclusive`]).
+    pub smp: bool,
 }
 
 /// Whether a test must panic to pass.
@@ -302,11 +304,17 @@ fn run(test: &Test, position: usize) {
     CURRENT.store(ptr::from_ref(test).cast_mut(), Ordering::SeqCst);
     log::info!("ktest: test {position} {} ...", test.name);
 
+    if !test.smp {
+        exclusive::begin();
+    }
     let start = jiffies::jiffies();
     let timeout = jiffies::Tick::from(test.timeout).as_u64();
     DEADLINE.store(start.as_u64().saturating_add(timeout), Ordering::SeqCst);
     (test.function)();
     DEADLINE.store(u64::MAX, Ordering::SeqCst);
+    if !test.smp {
+        exclusive::end();
+    }
     let elapsed = Duration::from(jiffies::jiffies() - start.as_u64());
 
     let failed = FAILED_EXPECTATIONS.load(Ordering::SeqCst);
@@ -497,6 +505,45 @@ mod tests {
         let mut buffer = Truncated::new();
         write!(buffer, "{}é", "a".repeat(511)).unwrap();
         expect_eq!(buffer.as_str().len(), 511);
+    }
+
+    #[ktest]
+    fn other_cpus_are_parked_during_a_test() {
+        use crate::{
+            arch::{irq, smp},
+            scheduler,
+            test::wait,
+            time::{duration::Duration, instant::Instant},
+        };
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        // Busy threads, more than processors: they can only run on the CPU
+        // that stays awake.
+        let threads = 2 * smp::cpu_count();
+        let seen = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicUsize::new(0));
+        for _ in 0..threads {
+            let (seen, done) = (Arc::clone(&seen), Arc::clone(&done));
+            scheduler::spawn(move || {
+                wait::for_duration(Duration::from_millis(20));
+                seen.fetch_or(1 << irq::without(smp::cpu_identifier), Ordering::SeqCst);
+                done.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        assert!(wait::until(Duration::from_secs(10), || done
+            .load(Ordering::SeqCst)
+            == threads));
+        assert_eq!(
+            seen.load(Ordering::SeqCst).count_ones(),
+            1,
+            "Threads ran on several CPUs"
+        );
+
+        // The time still goes on, even if the bootstrap processor is parked.
+        let start = Instant::now();
+        assert!(wait::until(Duration::from_secs(1), || start.elapsed()
+            >= Duration::from_millis(10)));
     }
 
     #[ktest(should_panic(expected = "the expected message"))]

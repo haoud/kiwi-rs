@@ -72,9 +72,7 @@ impl Blocks {
     }
 }
 
-// TODO: This test is not predictable, since the other CPUs may use the memory
-// meanwhile: see `kernel::test`.
-#[ktest]
+#[ktest(fresh_boot)]
 fn large_exhaustion_is_reported_then_recovers() {
     let mut blocks = Blocks::new(1 << 20);
     blocks.exhaust();

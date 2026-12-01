@@ -240,8 +240,6 @@ fn large_freed_memory_is_reused() {
     }
 }
 
-// TODO: This test is not predictable, since the other CPUs may use the memory
-// meanwhile: see `kernel::test`.
 #[ktest]
 fn small_freed_memory_is_reused() {
     // Allocate much more than the physical memory in total, but little at once.
@@ -260,7 +258,7 @@ fn small_freed_memory_is_reused() {
     );
 }
 
-#[ktest]
+#[ktest(smp)]
 fn memory_freed_on_another_cpu_is_reused() {
     // A thread allocates, another frees: much more than the physical memory
     // goes from one to the other.
@@ -309,8 +307,6 @@ fn memory_freed_on_another_cpu_is_reused() {
     assert!(finished.load(Ordering::SeqCst));
 }
 
-// TODO: This test is not predictable, since the other CPUs may use the memory
-// meanwhile: see `kernel::test`.
 #[ktest]
 fn statistics_follow_the_allocations() {
     let before = heap::statistics();
@@ -330,17 +326,14 @@ fn statistics_follow_the_allocations() {
     );
     assert!(during.used <= during.size, "More memory used than held");
     drop(blocks);
-    // The rest of the kernel may allocate a little meanwhile.
     let after = heap::statistics();
-    assert!(
-        after.used <= before.used + (64 << 10),
-        "The usage went from {} to {} once everything is freed",
-        before.used,
-        after.used
+    assert_eq!(
+        after.used, before.used,
+        "The usage changed once everything is freed"
     );
 }
 
-#[ktest]
+#[ktest(smp)]
 fn statistics_stay_plausible_while_the_cpus_allocate() {
     // The statistics are a snapshot, but a snapshot is never larger than the
     // physical memory.
@@ -386,7 +379,7 @@ fn statistics_stay_plausible_while_the_cpus_allocate() {
     );
 }
 
-#[ktest]
+#[ktest(smp)]
 fn concurrent_allocations_are_exclusive() {
     on_all_cpus(|thread| {
         let mut seed = 0xABCD_EF01 + ((thread as u64) << 32);
@@ -411,7 +404,7 @@ fn concurrent_allocations_are_exclusive() {
     });
 }
 
-#[ktest]
+#[ktest(smp)]
 fn interrupt_handlers_can_allocate() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     static KEPT: Spinlock<Vec<Box<[u8]>>> = Spinlock::new(Vec::new());
@@ -465,11 +458,10 @@ fn allocating_keeps_the_interrupt_state() {
     }
 }
 
-// TODO: This test is not predictable, since the other CPUs may use the memory
-// meanwhile: see `kernel::test`.
 #[ktest]
 fn terminated_threads_give_back_their_memory() {
     let spawn = |count: usize| {
+        let tasks = scheduler::task_count();
         let done = Arc::new(AtomicUsize::new(0));
         for _ in 0..count {
             let done = Arc::clone(&done);
@@ -478,10 +470,12 @@ fn terminated_threads_give_back_their_memory() {
             });
         }
         assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == count));
-        let tasks = scheduler::task_count();
-        wait::until(Duration::from_secs(2), || {
-            scheduler::task_count() < tasks.min(3)
-        });
+        // The terminated threads are removed by the scheduler shortly after.
+        assert!(
+            wait::until(TIMEOUT, || scheduler::task_count() <= tasks),
+            "{} tasks remain, {tasks} before spawning {count} threads",
+            scheduler::task_count()
+        );
     };
     spawn(50);
     let before = heap::statistics().used;
@@ -489,8 +483,5 @@ fn terminated_threads_give_back_their_memory() {
         spawn(50);
     }
     let after = heap::statistics().used;
-    assert!(
-        after <= before + (1 << 20),
-        "{before} bytes used before 500 threads, {after} after"
-    );
+    assert_eq!(after, before, "Memory kept by 500 terminated threads");
 }

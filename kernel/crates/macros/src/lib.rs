@@ -138,6 +138,8 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
 ///   a message that contains the given text.
 /// - `ignore`: the test is compiled but not run.
 /// - `fresh_boot`: the test is run alone, in a kernel booted only for it.
+/// - `smp`: the other CPUs keep running while the test runs. Without it, they
+///   are parked (see `kernel::test::exclusive`).
 /// - `timeout = <seconds>`: the time after which the test is considered stuck
 ///   (see `kernel::test::DEFAULT_TIMEOUT`).
 ///
@@ -169,6 +171,7 @@ pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let ignore = options.ignore;
     let fresh_boot = options.fresh_boot;
+    let smp = options.smp;
     let timeout = match options.timeout {
         Some(seconds) => quote::quote!(::kernel::time::duration::Duration::from_secs(#seconds)),
         None => quote::quote!(::kernel::test::DEFAULT_TIMEOUT),
@@ -191,6 +194,7 @@ pub fn ktest(attr: TokenStream, item: TokenStream) -> TokenStream {
             ignore: #ignore,
             fresh_boot: #fresh_boot,
             timeout: #timeout,
+            smp: #smp,
         };
     ))
 }
@@ -203,6 +207,7 @@ struct KtestOptions {
     should_panic: Option<Option<syn::LitStr>>,
     ignore: bool,
     fresh_boot: bool,
+    smp: bool,
     timeout: Option<syn::LitInt>,
 }
 
@@ -243,9 +248,12 @@ impl KtestOptions {
                         ));
                     }
                 });
-            } else if path.is_ident("ignore") || path.is_ident("fresh_boot") {
+            } else if path.is_ident("ignore") || path.is_ident("fresh_boot") || path.is_ident("smp")
+            {
                 let flag = if path.is_ident("ignore") {
                     &mut options.ignore
+                } else if path.is_ident("smp") {
+                    &mut options.smp
                 } else {
                     &mut options.fresh_boot
                 };
@@ -281,7 +289,7 @@ impl KtestOptions {
             } else {
                 return Err(syn::Error::new_spanned(
                     path,
-                    "expected `should_panic`, `ignore`, `fresh_boot` or `timeout`",
+                    "expected `should_panic`, `ignore`, `fresh_boot`, `smp` or `timeout`",
                 ));
             }
         }

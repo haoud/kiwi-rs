@@ -947,7 +947,7 @@ mod tests {
         );
     }
 
-    #[ktest]
+    #[ktest(smp)]
     fn timer_callback_runs_on_the_registering_cpu() {
         for _ in 0..8 {
             let ran_on = Arc::new(AtomicUsize::new(usize::MAX));

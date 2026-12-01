@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(*lock.lock(), 0);
     }
 
-    #[ktest]
+    #[ktest(smp)]
     fn lock_provides_mutual_exclusion_between_processors() {
         const INCREMENTS: usize = 20_000;
         let threads = 2 * smp::cpu_count();

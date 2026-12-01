@@ -125,7 +125,7 @@ fn threads_spawned_from_a_function_run() {
     );
 }
 
-#[ktest]
+#[ktest(smp)]
 fn busy_threads_are_preempted() {
     // Twice more threads than processors, that never yield: only preemption
     // can let all of them (and this thread) run.
@@ -156,7 +156,7 @@ fn busy_threads_are_preempted() {
     assert!(all_progressed, "Some busy threads never ran");
 }
 
-#[ktest]
+#[ktest(smp)]
 fn threads_run_on_several_processors() {
     let count = smp::cpu_count();
     if count < 2 {
@@ -194,7 +194,7 @@ fn futures_run_to_completion() {
     assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 32));
 }
 
-#[ktest]
+#[ktest(smp)]
 fn spawning_many_threads_never_deadlocks() {
     // Threads are spawned by a preemptible thread: an interrupt may arrive at
     // any time during `spawn`, which must still never block the scheduler.

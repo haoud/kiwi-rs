@@ -681,7 +681,7 @@ fn get_free_list(order: Order) -> &'static Spinlock<FreeList> {
 /// MiB of memory), and the free memory is checked with the page metadata.
 #[cfg(test)]
 mod tests {
-    use crate::test::{ktest, wait};
+    use crate::test::ktest;
     use alloc::{boxed::Box, vec::Vec};
     use core::{iter::Step, ptr::NonNull};
 
@@ -692,7 +692,6 @@ mod tests {
             page,
         },
         mm::page::{Count, Page, metadata},
-        time::duration::Duration,
     };
 
     /// The reference definition of the order of an allocation of `pages` pages.
@@ -935,8 +934,6 @@ mod tests {
         }
     }
 
-    // TODO: This test is not predictable, since the other CPUs may use the memory
-    // meanwhile: see `crate::test`.
     #[ktest]
     fn buddy_allocation_is_accounted() {
         let order = Order::new(3);
@@ -952,8 +949,6 @@ mod tests {
         assert_eq!(after.kernel, before.kernel);
     }
 
-    // TODO: This test is not predictable, since the other CPUs may use the memory
-    // meanwhile: see `crate::test`.
     #[ktest]
     fn buddy_free_gives_back_all_the_memory() {
         // The vector is allocated before counting the free pages: the kernel
@@ -978,11 +973,9 @@ mod tests {
         assert_eq!(free_pages(), before, "Memory leaked by the buddy allocator");
 
         // The free memory must be coalesced again. Allocating a large block would
-        // not prove it, since another large block may be free anyway. The other
-        // CPUs may be in the middle of an operation: let them finish it.
-        let coalesced = wait::until(Duration::from_secs(1), || uncoalesced_block().is_none());
+        // not prove it, since another large block may be free anyway.
         assert!(
-            coalesced,
+            uncoalesced_block().is_none(),
             "Two buddies are free but not coalesced: {:?}",
             uncoalesced_block()
         );
@@ -1026,9 +1019,7 @@ mod tests {
         super::free(physical);
     }
 
-    // TODO: This test is not predictable, since the other CPUs may use the memory
-    // meanwhile: see `crate::test`.
-    #[ktest]
+    #[ktest(fresh_boot)]
     fn buddy_exhaustion_returns_none_then_recovers() {
         // The vector is allocated before counting the free pages: since it is
         // large, the kernel heap takes it from the buddy allocator.
