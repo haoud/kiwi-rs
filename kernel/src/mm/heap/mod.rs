@@ -182,8 +182,6 @@ mod tests {
         arch::addr::PAGE_SIZE, library::lock::spin::Spinlock, mm::buddy, time::duration::Duration,
     };
 
-    // TODO: This test is not predictable, since the other CPUs may use the memory
-    // meanwhile: see `crate::test`.
     #[ktest]
     fn heap_allocations_are_usable() {
         let before = super::statistics();
@@ -235,9 +233,7 @@ mod tests {
         }
     }
 
-    // TODO: This test is not predictable, since the other CPUs may use the memory
-    // meanwhile: see `crate::test`.
-    #[ktest]
+    #[ktest(fresh_boot)]
     fn heap_grows_until_the_memory_is_exhausted() {
         // Take all the largest blocks of the buddy allocator, then give them
         // back: the heap is not limited to a fixed size.
@@ -261,15 +257,8 @@ mod tests {
             // SAFETY: The pointer was allocated with the same layout.
             unsafe { alloc::alloc::dealloc(pointer, layout) };
         }
-        // The other CPUs may take a few pages for their small allocations
-        // meanwhile, but not a whole block.
         let after = super::statistics();
-        assert!(
-            after.size < before.size + buddy::Order::MAX.size(),
-            "Large blocks leaked: {} bytes before, {} bytes after",
-            before.size,
-            after.size
-        );
+        assert_eq!(after.size, before.size, "Large blocks leaked");
     }
 
     #[ktest]
@@ -299,7 +288,7 @@ mod tests {
         assert!(vector.iter().copied().eq(0..40));
     }
 
-    #[ktest]
+    #[ktest(smp)]
     fn objects_can_be_freed_by_another_cpu() {
         const THREADS: usize = 8;
         const OBJECTS: usize = 2000;

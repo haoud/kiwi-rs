@@ -334,6 +334,28 @@ mod tests {
     }
 
     #[ktest]
+    fn trimming_removes_the_free_regions_without_a_whole_page() {
+        let mut map = MemoryMap::empty();
+        map.regions.push(region(0x1100, 0x1F00, MemoryKind::Free));
+        map.regions.push(region(0x3000, 0x3000, MemoryKind::Free));
+        map.regions.push(region(0x5100, 0x6000, MemoryKind::Free));
+        map.regions
+            .push(region(0x8000, 0x8000, MemoryKind::Reserved));
+        map.regions.push(region(0x9000, 0xA000, MemoryKind::Free));
+        map.trim_free_regions();
+
+        // Only the free region that contains a whole page is kept, and the
+        // other kinds of regions are left as they are.
+        assert_eq!(
+            map.regions.as_slice(),
+            [
+                region(0x8000, 0x8000, MemoryKind::Reserved),
+                region(0x9000, 0xA000, MemoryKind::Free),
+            ]
+        );
+    }
+
+    #[ktest]
     fn trimmed_free_regions_are_well_formed_whole_pages() {
         let mut map = memory_map();
         let _ = allocate(&mut map, 123, 8);

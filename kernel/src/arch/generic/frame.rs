@@ -252,10 +252,17 @@ mod tests {
             Step::forward_checked(first, 2),
             Some(Frame::new(physical(2 * PAGE_SIZE)))
         );
+        let fourth = Frame::new(physical(4 * PAGE_SIZE));
+        assert_eq!(Step::steps_between(&first, &fourth), (4, Some(4)));
+        // `core::iter::Step`: no step between a frame and itself, and `None`
+        // when the end is before the start.
+        assert_eq!(Step::steps_between(&fourth, &fourth), (0, Some(0)));
+        assert_eq!(Step::steps_between(&fourth, &first), (0, None));
         assert_eq!(
-            Step::steps_between(&first, &Frame::new(physical(4 * PAGE_SIZE))),
-            (4, Some(4))
+            Step::backward_checked(fourth, 3),
+            Some(Frame::new(physical(PAGE_SIZE)))
         );
+        assert_eq!(Step::backward_checked(fourth, usize::MAX), None);
     }
 
     #[ktest]
@@ -263,5 +270,12 @@ mod tests {
         let frame = Frame::new(physical(0x2000));
         assert_eq!(format!("{frame}"), "0x0000000000002000");
         assert_eq!(format!("{frame:x}"), "2000");
+        assert_eq!(
+            format!("{frame:b} {frame:#o} {frame:X} {frame:p}"),
+            format!(
+                "{:b} {:#o} {:X} {:p}",
+                0x2000, 0x2000, 0x2000, 0x2000 as *const ()
+            )
+        );
     }
 }

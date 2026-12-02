@@ -212,6 +212,16 @@ pub fn task_count() -> usize {
     TASKS.lock().len()
 }
 
+/// Returns the identifier of the task running on the current CPU, if any.
+#[must_use]
+pub fn current_task_id() -> Option<usize> {
+    CURRENT_TASK
+        .local()
+        .lock()
+        .as_ref()
+        .map(|task| usize::from(task.id().clone()))
+}
+
 /// Returns the identifier and the state of every task that currently exists
 /// in the system.
 #[must_use]
@@ -426,7 +436,10 @@ unsafe extern "C" fn kthread_runner(start: *mut KernelThreadStart) -> ! {
     // thread because we call this function from assembly and we must
     // use a fixed calling convention, that does not support passing a Box
     // as an argument easily (since it is a fat pointer).
-    let start = unsafe { Box::from_raw(start) };
+    //
+    // The box must be dropped before `exit`, which never returns: otherwise,
+    // its memory would never be freed.
+    let start = *unsafe { Box::from_raw(start) };
     start.run();
     arch::thread::exit();
 }

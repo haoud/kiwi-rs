@@ -59,6 +59,73 @@ fn finished_threads_are_removed() {
 }
 
 #[ktest]
+fn task_count_counts_the_living_threads() {
+    // Threads that wait for a signal are alive: they are counted, and listed
+    // by `scheduler::tasks`, until they terminate.
+    const THREADS: usize = 8;
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicUsize::new(0));
+    let exited = Arc::new(AtomicUsize::new(0));
+    for _ in 0..THREADS {
+        let (release, started, exited) = (
+            Arc::clone(&release),
+            Arc::clone(&started),
+            Arc::clone(&exited),
+        );
+        scheduler::spawn(move || {
+            started.fetch_add(1, Ordering::SeqCst);
+            while !release.load(Ordering::SeqCst) {
+                core::hint::spin_loop();
+            }
+            exited.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    assert!(wait::until(TIMEOUT, || started.load(Ordering::SeqCst) == THREADS));
+
+    // This thread and the waiting ones are alive. The other threads may
+    // terminate meanwhile, but none of these ones.
+    let alive = scheduler::task_count();
+    assert!(
+        alive > THREADS,
+        "{alive} tasks counted while {THREADS} threads and this one are alive"
+    );
+    assert_eq!(scheduler::tasks().len(), alive);
+
+    // When one of the threads terminates, only it is removed.
+    release.store(true, Ordering::SeqCst);
+    assert!(wait::until(TIMEOUT, || exited.load(Ordering::SeqCst) == THREADS));
+    assert!(
+        wait::until(TIMEOUT, || scheduler::task_count() <= alive - THREADS),
+        "{} tasks remain, {alive} before {THREADS} threads terminated",
+        scheduler::task_count()
+    );
+    assert!(scheduler::task_count() >= 1, "This thread is not counted");
+}
+
+/// The number of runs of `counting_thread`.
+static COUNTING_THREAD_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// A thread started with `scheduler::spawn_fn`, which never returns.
+fn counting_thread() -> ! {
+    COUNTING_THREAD_RUNS.fetch_add(1, Ordering::SeqCst);
+    kernel::arch::thread::exit()
+}
+
+#[ktest]
+fn threads_spawned_from_a_function_run() {
+    let before = COUNTING_THREAD_RUNS.load(Ordering::SeqCst);
+    for _ in 0..4 {
+        scheduler::spawn_fn(counting_thread);
+    }
+    assert!(
+        wait::until(TIMEOUT, || COUNTING_THREAD_RUNS.load(Ordering::SeqCst)
+            == before + 4),
+        "{} threads out of 4 ran",
+        COUNTING_THREAD_RUNS.load(Ordering::SeqCst) - before
+    );
+}
+
+#[ktest(smp)]
 fn busy_threads_are_preempted() {
     // Twice more threads than processors, that never yield: only preemption
     // can let all of them (and this thread) run.
@@ -89,7 +156,7 @@ fn busy_threads_are_preempted() {
     assert!(all_progressed, "Some busy threads never ran");
 }
 
-#[ktest]
+#[ktest(smp)]
 fn threads_run_on_several_processors() {
     let count = smp::cpu_count();
     if count < 2 {
@@ -127,7 +194,7 @@ fn futures_run_to_completion() {
     assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 32));
 }
 
-#[ktest]
+#[ktest(smp)]
 fn spawning_many_threads_never_deadlocks() {
     // Threads are spawned by a preemptible thread: an interrupt may arrive at
     // any time during `spawn`, which must still never block the scheduler.

@@ -818,6 +818,32 @@ mod tests {
         );
     }
 
+    #[ktest]
+    fn try_align_succeeds_with_a_valid_alignment() {
+        let address = Virtual::<User>::new(0x1234);
+        assert_eq!(
+            address.try_align_down(0x1000),
+            Some(Virtual::<User>::new(0x1000))
+        );
+        assert_eq!(address.try_align_down(1), Some(address));
+
+        let physical = Physical::<AllMemory>::new(0x5123);
+        assert_eq!(
+            physical.try_align_down(0x1000),
+            Some(Physical::<AllMemory>::new(0x5000))
+        );
+        assert_eq!(
+            physical.try_align_up(0x1000),
+            Some(Physical::<AllMemory>::new(0x6000))
+        );
+        assert_eq!(physical.try_align_up(3), None);
+        assert_eq!(physical.try_align_down(0), None);
+        // An aligned address is returned unchanged.
+        let aligned = Physical::<AllMemory>::new(0x6000);
+        assert_eq!(aligned.try_align_up(0x1000), Some(aligned));
+        assert_eq!(aligned.try_align_down(0x1000), Some(aligned));
+    }
+
     #[ktest(should_panic)]
     fn align_up_out_of_the_address_space_panics() {
         let _ = Virtual::<Kernel>::new(usize::MAX - 10).align_up(0x1000);
@@ -833,9 +859,37 @@ mod tests {
         address -= 0x2000;
         assert_eq!(address.as_usize(), 0);
 
-        let physical = Physical::<AllMemory>::new(0x5000) + 0x123;
+        let mut physical = Physical::<AllMemory>::new(0x5000) + 0x123;
         assert_eq!(physical.as_usize(), 0x5123);
         assert_eq!((physical - 0x5123).as_usize(), 0);
+        physical += 0x1000;
+        assert_eq!(physical.as_usize(), 0x6123);
+        physical -= 0x6000;
+        assert_eq!(physical.as_usize(), 0x123);
+    }
+
+    #[ktest]
+    fn addresses_are_formatted_like_their_value() {
+        // Every formatting trait except `Display` shows the address like the
+        // integer (or the pointer) with the same value, flags included.
+        let value = 0x0012_3456_789A_usize;
+        let virtual_address = Virtual::<User>::new(value);
+        let physical = Physical::<AllMemory>::new(value);
+        let expected = format!(
+            "{value:b} {value:#o} {value:x} {value:#X} {:p}",
+            value as *const ()
+        );
+        assert_eq!(
+            format!(
+                "{virtual_address:b} {virtual_address:#o} {virtual_address:x} \
+                 {virtual_address:#X} {virtual_address:p}"
+            ),
+            expected
+        );
+        assert_eq!(
+            format!("{physical:b} {physical:#o} {physical:x} {physical:#X} {physical:p}"),
+            expected
+        );
     }
 
     #[ktest(should_panic)]

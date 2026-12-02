@@ -8,27 +8,51 @@
 //! the other while the processors run the scheduler, then reports the result
 //! to QEMU through the `isa-debug-exit` device (see [`qemu`]).
 //!
-//! Since the kernel aborts on panic, a failing test stops the virtual machine.
-//! The index of the test is then reported on the serial port, and the runner
-//! boots the kernel again, asking it (on the command line of the kernel) to
-//! skip the tests already run. Every test is therefore run, and reported, even
-//! after a failure.
+//! A test is a function annotated with `#[ktest]`, which fails when it panics
+//! or when one of its expectations ([`expect!`](crate::expect),
+//! [`expect_eq!`](crate::expect_eq), [`expect_ne!`](crate::expect_ne)) does
+//! not hold. The options of the attribute are documented on `macros::ktest`.
 //!
-//! A test is a function annotated with `#[ktest]`, which panics when it
-//! fails, or with `#[ktest(should_panic)]` if it passes only if it panics.
+//! The runner reads its options on the command line of the kernel, written by
+//! `scripts/qemu-test.sh` (see [`options::Options`]): which tests to run (a
+//! filter on their names, or a single test), in which order (shuffled with a
+//! seed), and which part of them (a shard, when several virtual machines run
+//! the tests in parallel).
 //!
-//! TODO: The tests run one after the other, but not alone: the other CPUs keep
-//! running the scheduler, with the threads left by the previous tests, and all
-//! the tests share the state of the same kernel. A test that looks at a global
-//! state (free pages, usage of the heap...) or that exhausts the memory is thus
-//! not predictable. Allow a test to run alone on the machine, with the other
-//! CPUs stopped, and after a fresh boot if it needs it.
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+//! Since the kernel aborts on panic, a panicking test stops the virtual
+//! machine. Its position is reported on the serial port, and the runner boots
+//! the kernel again, asking it to skip the tests already run. Every test is
+//! therefore run, and reported, even after a failure. A failed expectation or
+//! a timeout does not need a new boot when the kernel can still report it.
+//!
+//! A test runs alone on the machine: the other CPUs are parked while it runs
+//! (see [`exclusive`]), unless it is declared with `#[ktest(smp)]`.
+//!
+//! TODO: Audit the tests with mutation testing (e.g. `cargo-mutants`, which
+//! works with this runner since `cargo test` fails when a test fails): a test
+//! that still passes when the code it tests is broken does not test it.
+use alloc::vec::Vec;
+use core::{
+    fmt::Write,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
+};
+
+use crate::time::{duration::Duration, jiffies};
 
 pub use macros::ktest;
 
+pub use crate::{expect, expect_eq, expect_ne};
+
+pub mod exclusive;
+pub mod options;
 pub mod qemu;
 pub mod wait;
+
+/// The time after which a test is considered stuck, unless it sets another
+/// one with `#[ktest(timeout = <seconds>)]`. It is generous, since the tests
+/// run without hardware acceleration on some hosts.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A test, registered by the `#[ktest]` attribute.
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +64,34 @@ pub struct Test {
     pub function: fn(),
 
     /// Whether the test passes only if its function panics.
-    pub should_panic: bool,
+    pub should_panic: ShouldPanic,
+
+    /// Whether the test is skipped, unless it is run alone on request.
+    pub ignore: bool,
+
+    /// Whether the test is run alone, in a kernel booted only for it.
+    pub fresh_boot: bool,
+
+    /// The time after which the test is considered stuck.
+    pub timeout: Duration,
+
+    /// Whether the test needs the other CPUs. Otherwise, they are parked
+    /// while it runs (see [`exclusive`]).
+    pub smp: bool,
+}
+
+/// Whether a test must panic to pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShouldPanic {
+    /// The test fails if it panics.
+    No,
+
+    /// The test passes only if it panics.
+    Yes,
+
+    /// The test passes only if it panics with a message that contains the
+    /// given text.
+    WithMessage(&'static str),
 }
 
 /// Defines the entry point and the panic handler of an integration test
@@ -71,15 +122,130 @@ macro_rules! test_harness {
     };
 }
 
-/// The index of the test being run, or `usize::MAX` outside of a test.
-static CURRENT: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// Checks that a condition holds, like `assert!`, but without stopping the
+/// test: the failure is reported, the test continues and is marked as failed
+/// when it ends. Use `assert!` when the rest of the test depends on the
+/// condition.
+#[macro_export]
+macro_rules! expect {
+    ($condition:expr $(,)?) => {
+        if !$condition {
+            $crate::test::expectation_failed(
+                format_args!("expected `{}`", stringify!($condition)),
+                file!(),
+                line!(),
+            );
+        }
+    };
+    ($condition:expr, $($message:tt)+) => {
+        if !$condition {
+            $crate::test::expectation_failed(format_args!($($message)+), file!(), line!());
+        }
+    };
+}
 
-/// Whether the test being run passes only if it panics.
-static SHOULD_PANIC: AtomicBool = AtomicBool::new(false);
+/// Checks that two values are equal, like `assert_eq!`, but without stopping
+/// the test (see [`expect!`](crate::expect)).
+#[macro_export]
+macro_rules! expect_eq {
+    ($left:expr, $right:expr $(,)?) => {
+        match (&$left, &$right) {
+            (left, right) => {
+                if !(*left == *right) {
+                    $crate::test::expectation_failed(
+                        format_args!(
+                            "expected `{} == {}`\n  left: {:?}\n right: {:?}",
+                            stringify!($left),
+                            stringify!($right),
+                            left,
+                            right
+                        ),
+                        file!(),
+                        line!(),
+                    );
+                }
+            }
+        }
+    };
+    ($left:expr, $right:expr, $($message:tt)+) => {
+        match (&$left, &$right) {
+            (left, right) => {
+                if !(*left == *right) {
+                    $crate::test::expectation_failed(
+                        format_args!(
+                            "{}\n  left: {:?}\n right: {:?}",
+                            format_args!($($message)+),
+                            left,
+                            right
+                        ),
+                        file!(),
+                        line!(),
+                    );
+                }
+            }
+        }
+    };
+}
 
-/// The name of the test being run, for the panic handler.
-static CURRENT_NAME: crate::library::lock::spin::Spinlock<&str> =
-    crate::library::lock::spin::Spinlock::new("");
+/// Checks that two values are different, like `assert_ne!`, but without
+/// stopping the test (see [`expect!`](crate::expect)).
+#[macro_export]
+macro_rules! expect_ne {
+    ($left:expr, $right:expr $(,)?) => {
+        match (&$left, &$right) {
+            (left, right) => {
+                if *left == *right {
+                    $crate::test::expectation_failed(
+                        format_args!(
+                            "expected `{} != {}`\n  both: {:?}",
+                            stringify!($left),
+                            stringify!($right),
+                            left
+                        ),
+                        file!(),
+                        line!(),
+                    );
+                }
+            }
+        }
+    };
+    ($left:expr, $right:expr, $($message:tt)+) => {
+        match (&$left, &$right) {
+            (left, right) => {
+                if *left == *right {
+                    $crate::test::expectation_failed(
+                        format_args!("{}\n  both: {:?}", format_args!($($message)+), left),
+                        file!(),
+                        line!(),
+                    );
+                }
+            }
+        }
+    };
+}
+
+/// The test being run, or null outside of a test.
+static CURRENT: AtomicPtr<Test> = AtomicPtr::new(ptr::null_mut());
+
+/// The position of the test being run in the list of tests to run.
+static POSITION: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of expectations of the test being run that did not hold.
+static FAILED_EXPECTATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// The jiffies at which the test being run is considered stuck, or
+/// `u64::MAX` outside of a test.
+static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Set by the first CPU that reports a timeout, so that it is reported once.
+static TIMED_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Reports an expectation that does not hold. Called by the `expect!` macros.
+pub fn expectation_failed(message: core::fmt::Arguments, file: &str, line: u32) {
+    let cpu = crate::arch::smp::cpu_identifier();
+    log::error!("[CPU {cpu}] {file}:{line}: {message}");
+    FAILED_EXPECTATIONS.fetch_add(1, Ordering::SeqCst);
+}
 
 /// Runs the test harness (`test_main`, generated by the compiler) in a kernel
 /// thread, while the bootstrap processor runs the scheduler like in the real
@@ -93,62 +259,295 @@ pub fn start(test_main: fn()) -> ! {
     crate::scheduler::run();
 }
 
-/// Runs the tests, starting at the index given on the command line of the
-/// kernel by the runner (`ktest.skip=<index>`), and stops QEMU once they all
-/// have passed.
+/// Runs the tests selected by the options given on the command line of the
+/// kernel, and stops QEMU once they have all run. The tests that do not panic
+/// are all run during the same boot, even if some of them fail.
 pub fn runner(tests: &[&Test]) {
-    let skip = qemu::first_test();
-    if skip == 0 {
-        log::info!("ktest: running {} tests", tests.len());
+    let options = options::Options::from_cmdline();
+    let plan = options.plan(tests);
+    if options.skip == 0 {
+        announce(tests, &options, plan.len());
     }
-    for (index, test) in tests.iter().enumerate().skip(skip) {
-        *CURRENT_NAME.lock() = test.name;
-        SHOULD_PANIC.store(test.should_panic, Ordering::SeqCst);
-        CURRENT.store(index, Ordering::SeqCst);
-        log::info!("ktest: test {index} {} ...", test.name);
-        (test.function)();
-        if test.should_panic {
-            log::error!(
-                "ktest: test {index} {} ... FAILED: did not panic",
-                test.name
-            );
-            log::error!("ktest: failed={index}");
-            qemu::exit(qemu::ExitCode::Failure);
-        }
-        log::info!("ktest: test {index} {} ... ok", test.name);
+
+    for (position, &index) in plan.iter().enumerate().skip(options.skip) {
+        run(tests[index], position);
     }
-    CURRENT.store(usize::MAX, Ordering::SeqCst);
-    log::info!("ktest: done ({} tests)", tests.len());
+    CURRENT.store(ptr::null_mut(), Ordering::SeqCst);
+    log::info!("ktest: done ({} tests)", plan.len());
     qemu::exit(qemu::ExitCode::Success);
 }
 
+/// Lists the tests that this run does not include: the ignored tests, and the
+/// tests that need a fresh boot, that the runner of QEMU runs afterwards.
+fn announce(tests: &[&Test], options: &options::Options, count: usize) {
+    log::info!("ktest: running {count} tests ({options})");
+    if options.only.is_some() || options.shard.0 != 0 {
+        return;
+    }
+    for (index, test) in tests.iter().enumerate() {
+        if !options.matches(test.name) {
+            continue;
+        }
+        if test.ignore {
+            log::info!("ktest: ignored {}", test.name);
+        } else if test.fresh_boot {
+            log::info!("ktest: fresh={index} {}", test.name);
+        }
+    }
+}
+
+/// Runs a test at the given position of the list of tests to run, and reports
+/// its result. A test that panics does not return.
+fn run(test: &Test, position: usize) {
+    FAILED_EXPECTATIONS.store(0, Ordering::SeqCst);
+    POSITION.store(position, Ordering::SeqCst);
+    CURRENT.store(ptr::from_ref(test).cast_mut(), Ordering::SeqCst);
+    log::info!("ktest: test {position} {} ...", test.name);
+
+    if !test.smp {
+        exclusive::begin();
+    }
+    let start = jiffies::jiffies();
+    let timeout = jiffies::Tick::from(test.timeout).as_u64();
+    DEADLINE.store(start.as_u64().saturating_add(timeout), Ordering::SeqCst);
+    (test.function)();
+    DEADLINE.store(u64::MAX, Ordering::SeqCst);
+    if !test.smp {
+        exclusive::end();
+    }
+    let elapsed = Duration::from(jiffies::jiffies() - start.as_u64());
+
+    let failed = FAILED_EXPECTATIONS.load(Ordering::SeqCst);
+    if failed != 0 {
+        log::error!(
+            "ktest: test {position} {} ... FAILED: {failed} expectation(s) did not hold",
+            test.name
+        );
+    } else if test.should_panic != ShouldPanic::No {
+        log::error!(
+            "ktest: test {position} {} ... FAILED: did not panic",
+            test.name
+        );
+    } else {
+        log::info!(
+            "ktest: test {position} {} ... ok ({} ms)",
+            test.name,
+            elapsed.as_millis()
+        );
+    }
+}
+
+/// Called by every CPU at each tick of its timer: stops QEMU if the test being
+/// run has exceeded its timeout. A test that disables the interrupts forever
+/// is only caught by the watchdog of `scripts/qemu-test.sh`.
+pub fn check_timeout() {
+    let deadline = DEADLINE.load(Ordering::Relaxed);
+    if jiffies::jiffies().as_u64() < deadline || TIMED_OUT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let position = POSITION.load(Ordering::SeqCst);
+    let name = current().map_or("<unknown>", |test| test.name);
+    let timeout = current().map_or(DEFAULT_TIMEOUT, |test| test.timeout);
+    log::error!(
+        "ktest: test {position} {name} ... FAILED: timeout after {} s",
+        timeout.as_secs()
+    );
+    qemu::exit(qemu::ExitCode::Failure);
+}
+
+/// Returns the test being run, if any.
+fn current() -> Option<&'static Test> {
+    // SAFETY: `CURRENT` is either null or points to a `Test` given to the
+    // runner: the tests registered by `#[ktest]` are statics.
+    unsafe { CURRENT.load(Ordering::SeqCst).as_ref() }
+}
+
 /// Reports the panic of a test, then stops QEMU: with the code asking the
-/// runner to continue with the next test if the test was expected to panic,
-/// or with the failure code otherwise.
+/// runner to continue with the next test if the test was expected to panic
+/// (with the expected message), or with the failure code otherwise.
 pub fn panic(info: &core::panic::PanicInfo) -> ! {
-    let index = CURRENT.load(Ordering::SeqCst);
     let cpu = crate::arch::smp::cpu_identifier();
-    // The lock may be held by the panicking code: do not wait for it.
-    let name = CURRENT_NAME.try_lock().map_or("<unknown>", |name| *name);
-    if index == usize::MAX {
+    let position = POSITION.load(Ordering::SeqCst);
+    let Some(test) = current() else {
         log::error!("ktest: [CPU {cpu}] panic outside of a test: {info}");
         qemu::exit(qemu::ExitCode::Failure);
+    };
+
+    // The message is formatted in a fixed buffer: the heap may be in an
+    // inconsistent state, or locked by the panicking code.
+    let mut message = Truncated::new();
+    let _ = write!(message, "{}", info.message());
+    let message = message.as_str();
+    let name = test.name;
+
+    match test.should_panic {
+        ShouldPanic::Yes => {
+            log::info!("ktest: test {position} {name} ... ok (panicked: {message})");
+            qemu::exit(qemu::ExitCode::Continue);
+        }
+        ShouldPanic::WithMessage(expected) if message.contains(expected) => {
+            log::info!("ktest: test {position} {name} ... ok (panicked: {message})");
+            qemu::exit(qemu::ExitCode::Continue);
+        }
+        ShouldPanic::WithMessage(expected) => {
+            log::error!(
+                "ktest: test {position} {name} ... FAILED: panicked without the expected \
+                 message `{expected}`"
+            );
+        }
+        ShouldPanic::No => log::error!("ktest: test {position} {name} ... FAILED"),
+    }
+    if let Some(location) = info.location() {
+        log::error!("[CPU {cpu}] {message} at {location}");
+    } else {
+        log::error!("[CPU {cpu}] {message}");
+    }
+    qemu::exit(qemu::ExitCode::Failure);
+}
+
+/// A buffer that keeps the beginning of what is written to it, without
+/// allocating: the rest is silently dropped.
+struct Truncated {
+    buffer: [u8; 512],
+    length: usize,
+}
+
+impl Truncated {
+    const fn new() -> Self {
+        Self {
+            buffer: [0; 512],
+            length: 0,
+        }
     }
 
-    if SHOULD_PANIC.load(Ordering::SeqCst) {
-        log::info!(
-            "ktest: test {index} {name} ... ok (panicked: {})",
-            info.message()
+    fn as_str(&self) -> &str {
+        let bytes = &self.buffer[..self.length];
+        match core::str::from_utf8(bytes) {
+            Ok(text) => text,
+            // The buffer may end in the middle of a character.
+            Err(error) => core::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+        }
+    }
+}
+
+impl Write for Truncated {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let free = self.buffer.len() - self.length;
+        let count = text.len().min(free);
+        self.buffer[self.length..self.length + count].copy_from_slice(&text.as_bytes()[..count]);
+        self.length += count;
+        Ok(())
+    }
+}
+
+/// Shuffles the slice in place with the Fisher-Yates algorithm, driven by a
+/// `SplitMix64` generator: the same seed always gives the same order.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    for i in (1..items.len()).rev() {
+        let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);
+        let j = usize::try_from(next() % bound).unwrap_or(0);
+        items.swap(i, j);
+    }
+}
+
+/// Collects the indices of the tests selected by a predicate, in order.
+fn select(tests: &[&Test], mut keep: impl FnMut(&Test) -> bool) -> Vec<usize> {
+    tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| keep(test))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Truncated, shuffle};
+    use crate::test::ktest;
+    use alloc::vec::Vec;
+    use core::fmt::Write;
+
+    #[ktest]
+    fn shuffle_is_a_permutation_that_depends_on_the_seed() {
+        let original: Vec<usize> = (0..100).collect();
+        let mut a = original.clone();
+        let mut b = original.clone();
+        let mut c = original.clone();
+        shuffle(&mut a, 42);
+        shuffle(&mut b, 42);
+        shuffle(&mut c, 43);
+
+        assert_eq!(a, b, "The same seed must give the same order");
+        assert_ne!(a, original, "The order must change");
+        assert_ne!(a, c, "Another seed must give another order");
+        a.sort_unstable();
+        assert_eq!(a, original, "Shuffling must keep every element once");
+    }
+
+    #[ktest]
+    fn truncated_buffer_keeps_the_beginning() {
+        let mut buffer = Truncated::new();
+        for _ in 0..100 {
+            write!(buffer, "0123456789").unwrap();
+        }
+        expect_eq!(buffer.as_str().len(), 512);
+        expect_eq!(&buffer.as_str()[..10], "0123456789");
+
+        // A character cut by the end of the buffer is dropped.
+        let mut buffer = Truncated::new();
+        write!(buffer, "{}é", "a".repeat(511)).unwrap();
+        expect_eq!(buffer.as_str().len(), 511);
+    }
+
+    #[ktest]
+    fn other_cpus_are_parked_during_a_test() {
+        use crate::{
+            arch::{irq, smp},
+            scheduler,
+            test::wait,
+            time::{duration::Duration, instant::Instant},
+        };
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        // Busy threads, more than processors: they can only run on the CPU
+        // that stays awake.
+        let threads = 2 * smp::cpu_count();
+        let seen = Arc::new(AtomicU64::new(0));
+        let done = Arc::new(AtomicUsize::new(0));
+        for _ in 0..threads {
+            let (seen, done) = (Arc::clone(&seen), Arc::clone(&done));
+            scheduler::spawn(move || {
+                wait::for_duration(Duration::from_millis(20));
+                seen.fetch_or(1 << irq::without(smp::cpu_identifier), Ordering::SeqCst);
+                done.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        assert!(wait::until(Duration::from_secs(10), || done
+            .load(Ordering::SeqCst)
+            == threads));
+        assert_eq!(
+            seen.load(Ordering::SeqCst).count_ones(),
+            1,
+            "Threads ran on several CPUs"
         );
-        log::info!("ktest: continue={index}");
-        qemu::exit(qemu::ExitCode::Continue);
+
+        // The time still goes on, even if the bootstrap processor is parked.
+        let start = Instant::now();
+        assert!(wait::until(Duration::from_secs(1), || start.elapsed()
+            >= Duration::from_millis(10)));
     }
-    log::error!("ktest: test {index} {name} ... FAILED");
-    if let Some(location) = info.location() {
-        log::error!("[CPU {cpu}] {} at {location}", info.message());
-    } else {
-        log::error!("[CPU {cpu}] {}", info.message());
+
+    #[ktest(should_panic(expected = "the expected message"))]
+    fn should_panic_accepts_the_expected_message() {
+        panic!("this is the expected message, with some context");
     }
-    log::error!("ktest: failed={index}");
-    qemu::exit(qemu::ExitCode::Failure);
 }

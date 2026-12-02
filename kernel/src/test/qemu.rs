@@ -1,11 +1,7 @@
 //! The interface between the tests and the QEMU runner (`scripts/qemu-test.sh`):
-//! the `isa-debug-exit` device to stop the virtual machine with an exit code,
-//! and the command line of the kernel to know which test to start with.
-
-/// Asks the bootloader for the command line of the kernel, which contains
-/// `ktest.skip=<index>` when the runner restarts the tests after a panic.
-static CMDLINE_REQUEST: limine::request::ExecutableCmdlineRequest =
-    limine::request::ExecutableCmdlineRequest::new();
+//! the `isa-debug-exit` device to stop the virtual machine with an exit code.
+//! The options of the runner are on the command line of the kernel (see
+//! [`super::options`]).
 
 /// The I/O port of the `isa-debug-exit` device.
 const PORT: u16 = 0xF4;
@@ -15,10 +11,13 @@ const PORT: u16 = 0xF4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum ExitCode {
-    /// All the tests have passed.
+    /// All the tests of the plan have run. Some of them may have failed
+    /// without panicking: they are reported on the serial port.
     Success = 0x10,
 
-    /// A test has failed (its index is written on the serial port).
+    /// A test has failed and the kernel cannot run the next tests (it has
+    /// panicked or is stuck): the runner must boot the kernel again to run
+    /// the next tests.
     Failure = 0x11,
 
     /// A test that must panic has panicked: the runner must restart the
@@ -41,19 +40,4 @@ pub fn exit(code: ExitCode) -> ! {
         );
     }
     crate::arch::cpu::freeze()
-}
-
-/// Returns the index of the first test to run, given by the runner on the
-/// command line of the kernel (`ktest.skip=<index>`), or 0.
-#[must_use]
-pub fn first_test() -> usize {
-    let Some(response) = CMDLINE_REQUEST.get_response() else {
-        return 0;
-    };
-    let cmdline = response.cmdline().to_str().unwrap_or_default();
-    cmdline
-        .split_whitespace()
-        .find_map(|argument| argument.strip_prefix("ktest.skip="))
-        .and_then(|index| index.parse().ok())
-        .unwrap_or(0)
 }

@@ -75,6 +75,11 @@ pub struct Timer {
     /// deadline before its callback could run, and that are therefore skipped.
     /// See [`Timer::missed_periods`].
     missed: u64,
+
+    /// The time at which the callback being run was started, so that the
+    /// lateness and the missed periods seen by the callback are measured at
+    /// the same instant. `None` outside of the callback.
+    handled_at: Option<Instant>,
 }
 
 impl Timer {
@@ -122,6 +127,7 @@ impl Timer {
             deadline,
             callback: Some(callback),
             missed: 0,
+            handled_at: None,
         }
     }
 
@@ -132,6 +138,7 @@ impl Timer {
             if !self.guard.is_active() {
                 return;
             }
+            self.handled_at = Some(Instant::now());
 
             if let TimerMode::Periodic(period) = self.mode {
                 // The deadlines that passed while the timer was waiting to be
@@ -144,6 +151,7 @@ impl Timer {
                 // one of its guards: it is only registered again if it is
                 // still active afterwards.
                 (callback)(&mut self);
+                self.handled_at = None;
                 if self.guard.is_active() {
                     // Keep the original phase: the next deadline is the first
                     // one of the periodic sequence that is still to come, even
@@ -161,6 +169,7 @@ impl Timer {
             } else {
                 self.guard.cancel();
                 (callback)(&mut self);
+                self.handled_at = None;
                 if self.guard.is_active() {
                     // If the timer guard is still active after running the
                     // callback, it means that the timer was rearmed by the
@@ -178,8 +187,10 @@ impl Timer {
 
     /// Returns how long after its deadline the timer is handled, or zero if its
     /// deadline is still to come. In a callback, this is the delay between the
-    /// deadline of the timer and the execution of the callback, caused by the
-    /// resolution of the kernel timer or by the interrupts being disabled.
+    /// deadline of the timer and the start of the callback, caused by the
+    /// resolution of the kernel timer or by the interrupts being disabled: it
+    /// does not change while the callback runs, and is the one used to count
+    /// the missed periods.
     ///
     /// # Context
     /// Like [`Timer::missed_periods`], this is meant to be called in the
@@ -188,7 +199,9 @@ impl Timer {
     /// periodic timer returns.
     #[must_use]
     pub fn lateness(&self) -> Duration {
-        Instant::now().duration_since(self.deadline)
+        self.handled_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.deadline)
     }
 
     /// Returns, in the callback of a periodic timer, the number of periods
@@ -775,6 +788,32 @@ mod tests {
     }
 
     #[ktest]
+    fn lateness_does_not_change_while_the_callback_runs() {
+        // The missed periods are computed from the lateness when the callback
+        // starts: a lateness measured again later in the callback could count
+        // more periods than `missed_periods`.
+        let manager = TimerManager::new();
+        let deadline = Instant::now();
+        let seen = Arc::new(Spinlock::new(None));
+        let timer = Timer::new(deadline, TimerMode::Periodic(Timer::MIN_PERIOD), {
+            let seen = Arc::clone(&seen);
+            Box::new(move |timer: &mut Timer| {
+                let before = timer.lateness();
+                wait::for_duration(Duration::from_millis(3));
+                seen.lock()
+                    .get_or_insert((before, timer.lateness(), timer.missed_periods()));
+            })
+        });
+        let guard = manager.register_timer(timer);
+        wait_until(deadline + Duration::from_millis(2));
+        manager.handle_expired_timers();
+        drop(guard);
+        let (before, after, missed) = seen.lock().expect("The timer did not run");
+        assert_eq!(before, after, "The lateness changed while the callback ran");
+        assert_eq!(missed, before.as_nanos() / Timer::MIN_PERIOD.as_nanos());
+    }
+
+    #[ktest]
     fn one_shot_callback_missed_no_period() {
         let manager = TimerManager::new();
         let missed = Arc::new(AtomicU64::new(u64::MAX));
@@ -908,7 +947,7 @@ mod tests {
         );
     }
 
-    #[ktest]
+    #[ktest(smp)]
     fn timer_callback_runs_on_the_registering_cpu() {
         for _ in 0..8 {
             let ran_on = Arc::new(AtomicUsize::new(usize::MAX));
@@ -950,6 +989,63 @@ mod tests {
             fired + 1 >= expected && fired <= expected + 1,
             "Periodic timer fired {fired} times in {} ms, expected about {expected}",
             elapsed.as_millis()
+        );
+    }
+
+    #[ktest]
+    fn late_periodic_timer_keeps_its_phase() {
+        // The timer is handled 35 ms after its first deadline, with a period of
+        // 10 ms: the deadlines at +10, +20 and +30 ms are skipped, and the next
+        // one is +40 ms, the first deadline of the sequence still to come.
+        let period = Duration::from_millis(10);
+        let first = Instant::now();
+        let deadlines = Arc::new(Spinlock::new(Vec::new()));
+        let timer = Timer::new(first, TimerMode::Periodic(period), {
+            let deadlines = Arc::clone(&deadlines);
+            Box::new(move |timer: &mut Timer| deadlines.lock().push(timer.deadline))
+        });
+        let manager = TimerManager::new();
+        let guard = manager.register_timer(timer);
+        wait_until(first + Duration::from_millis(35));
+        // Once run, the timer is registered again with the timer manager of the
+        // CPU, which runs it at its next deadline.
+        manager.handle_expired_timers();
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() >= 2));
+        drop(guard);
+
+        let deadlines = deadlines.lock();
+        assert_eq!(deadlines[0], first);
+        assert_eq!(deadlines[1], first + Duration::from_millis(40));
+    }
+
+    #[ktest]
+    fn scheduled_timers_start_at_the_requested_deadline() {
+        let deadlines = Arc::new(Spinlock::new(Vec::new()));
+        let record = || {
+            let deadlines = Arc::clone(&deadlines);
+            move |timer: &mut Timer| deadlines.lock().push(timer.deadline)
+        };
+
+        let at = Instant::now() + Duration::from_millis(10);
+        let one_shot = time::timer::schedule(TimerMode::OneShot, at, record());
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() == 1));
+        assert!(Instant::now() >= at, "The timer ran before its deadline");
+        drop(one_shot);
+
+        // A periodic timer first expires one period after it is scheduled.
+        let period = Duration::from_millis(20);
+        let before = Instant::now();
+        let periodic = time::timer::schedule_periodic(period, record());
+        let after = Instant::now();
+        assert!(wait::until(TIMEOUT, || deadlines.lock().len() == 2));
+        drop(periodic);
+
+        let deadlines = deadlines.lock();
+        assert_eq!(deadlines[0], at);
+        assert!(
+            deadlines[1] >= before + period && deadlines[1] <= after + period,
+            "First deadline of a periodic timer at {:?} after it was scheduled",
+            deadlines[1].duration_since(before)
         );
     }
 
