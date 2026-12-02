@@ -119,9 +119,14 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 - A text user interface drawn on the framebuffer with
   [Ratatui](https://ratatui.rs), with line editing, command history and
   scrollback.
-- A sidebar that monitors the CPU load and the memory usage.
+- A sidebar that monitors the CPU load, the memory usage, the interrupts (rate
+  per source, average and longest handler, timer jitter) and the activity of
+  the kernel heap (allocations and frees per second).
 - Built-in commands: `help`, `cls`, `echo`, `history`, `mem`, `cpu`, `uptime`,
   `ver`, `ps`, `stress`, `keyb` (to change the keyboard layout) and `reboot`.
+- Debugging commands: `irq` (interrupts per CPU and source), `heap` (usage by
+  size class), `buddy` (free blocks by order), `peek` (hexadecimal dump of
+  memory) and `memstress` (random allocations checked for corruptions).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

@@ -27,7 +27,9 @@ use crate::{
     editor::{History, LineEditor},
     format::Uptime,
     input::{Input, Key, KeyEvent, Ticker},
-    panel::{CpuPanel, FILL, MemoryPanel, Panel, split_columns, split_rows},
+    panel::{
+        CpuPanel, FILL, HeapPanel, InterruptsPanel, MemoryPanel, Panel, split_columns, split_rows,
+    },
     scrollback::{Scrollback, StyledChar},
     system::{Monitor, System},
     theme,
@@ -142,7 +144,8 @@ pub struct Console<S> {
 
 impl<S: System> Console<S> {
     /// Creates a new console for a screen of the given size, in cells, with
-    /// the builtin commands and the default panels (CPU and memory usage).
+    /// the builtin commands and the default panels (CPU, memory, interrupts and
+    /// kernel heap).
     #[must_use]
     pub fn new(system: S, width: u16, height: u16) -> Self {
         let mut commands = Registry::new();
@@ -165,6 +168,8 @@ impl<S: System> Console<S> {
         };
         console.add_panel(Box::new(CpuPanel));
         console.add_panel(Box::new(MemoryPanel));
+        console.add_panel(Box::new(InterruptsPanel));
+        console.add_panel(Box::new(HeapPanel));
 
         console
             .output

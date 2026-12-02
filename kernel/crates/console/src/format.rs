@@ -65,6 +65,59 @@ impl fmt::Display for Uptime {
     }
 }
 
+/// Formats a short duration given in nanoseconds with the largest unit in
+/// which it is at least 1, and one decimal truncated (for example `850 ns`,
+/// `12.5 µs` or `3.0 ms`).
+#[derive(Debug, Clone, Copy)]
+pub struct Nanos(pub u64);
+
+impl fmt::Display for Nanos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        decimal(f, self.0, 1000, &["ns", "µs", "ms", "s"], " ")
+    }
+}
+
+/// Formats a count with a decimal suffix (`k`, `M`, `G`) and one decimal
+/// truncated when it is at least 10 000, to keep it short (for example `9999`
+/// or `12.3k`).
+#[derive(Debug, Clone, Copy)]
+pub struct Count(pub u64);
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 < 10_000 {
+            return pad(f, format_args!("{}", self.0));
+        }
+        decimal(f, self.0, 1000, &["", "k", "M", "G", "T", "P", "E"], "")
+    }
+}
+
+/// Writes a value with the largest of the given units in which it is at least
+/// 1, each unit being `base` times larger than the previous one, and with one
+/// decimal truncated except for the first unit.
+fn decimal(
+    f: &mut fmt::Formatter<'_>,
+    value: u64,
+    base: u64,
+    units: &[&str],
+    separator: &str,
+) -> fmt::Result {
+    let mut unit = 0;
+    let mut divisor = 1;
+    while unit + 1 < units.len() && value / divisor >= base {
+        divisor *= base;
+        unit += 1;
+    }
+    if unit == 0 {
+        return pad(f, format_args!("{value}{separator}{}", units[0]));
+    }
+    let tenths = u128::from(value) * 10 / u128::from(divisor);
+    pad(
+        f,
+        format_args!("{}.{}{separator}{}", tenths / 10, tenths % 10, units[unit]),
+    )
+}
+
 /// Returns `part / total` in per mille, or 0 if `total` is zero.
 #[must_use]
 pub fn permille(part: u64, total: u64) -> u32 {
@@ -134,7 +187,29 @@ impl<const N: usize> fmt::Write for Buffer<N> {
 mod tests {
     use core::time::Duration;
 
-    use super::{Bytes, Percent, Uptime, permille};
+    use super::{Bytes, Count, Nanos, Percent, Uptime, permille};
+
+    #[test]
+    fn nanoseconds_use_the_largest_unit() {
+        assert_eq!(Nanos(0).to_string(), "0 ns");
+        assert_eq!(Nanos(999).to_string(), "999 ns");
+        assert_eq!(Nanos(1_000).to_string(), "1.0 µs");
+        assert_eq!(Nanos(12_590).to_string(), "12.5 µs");
+        assert_eq!(Nanos(3_000_000).to_string(), "3.0 ms");
+        assert_eq!(Nanos(2_500_000_000).to_string(), "2.5 s");
+        assert_eq!(Nanos(u64::MAX).to_string(), "18446744073.7 s");
+    }
+
+    #[test]
+    fn counts_are_shortened_from_ten_thousand() {
+        assert_eq!(Count(0).to_string(), "0");
+        assert_eq!(Count(9_999).to_string(), "9999");
+        assert_eq!(Count(10_000).to_string(), "10.0k");
+        assert_eq!(Count(123_456).to_string(), "123.4k");
+        assert_eq!(Count(7_250_000).to_string(), "7.2M");
+        assert_eq!(Count(u64::MAX).to_string(), "18.4E");
+        assert_eq!(format!("{:>6}", Count(42)), "    42");
+    }
 
     #[test]
     fn bytes_below_one_kibibyte() {

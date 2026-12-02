@@ -10,7 +10,8 @@
 //!   key presses, using the current keyboard layout;
 //! - [`input::Interval`] wakes up the console periodically with a timer;
 //! - [`system::KernelSystem`] collects the memory and CPU statistics;
-//! - [`commands`] adds the commands that only make sense in the kernel.
+//! - [`commands`] adds the commands that only make sense in the kernel, some
+//!   of them implemented in [`diagnostics`] and [`memstress`].
 //!
 //! The console runs as an asynchronous task on the executor of the CPU that
 //! started it: it sleeps until a key is pressed or its refresh period elapses,
@@ -25,7 +26,9 @@ use crate::{
 
 mod backend;
 mod commands;
+mod diagnostics;
 mod input;
+mod memstress;
 mod system;
 
 /// The period of the ticks of the console: the panels are animated at this

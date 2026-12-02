@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 
-use console::system::{CpuTimes, MemoryUsage, System};
+use console::system::{CpuTimes, HeapCounters, IrqCounters, MemoryUsage, System};
 
 use crate::{
-    arch::addr::PAGE_SIZE,
+    arch::{addr::PAGE_SIZE, irq_stats},
     mm, scheduler,
     time::{duration::Duration, jiffies},
 };
@@ -51,5 +51,31 @@ impl System for KernelSystem {
 
     fn thread_count(&self) -> usize {
         scheduler::task_count()
+    }
+
+    /// Returns the interrupt counters of each CPU. The recent maximums are
+    /// reset, so the console must be the only reader of them.
+    fn interrupts(&self, out: &mut Vec<IrqCounters>) {
+        out.extend(irq_stats::snapshot().map(|irq| IrqCounters {
+            cpu: u32::from(irq.cpu),
+            source: irq.source.name(),
+            count: irq.count,
+            time_ns: irq.total_ns,
+            recent_max_ns: irq_stats::take_recent_max(irq.cpu, irq.source),
+        }));
+    }
+
+    fn timer_jitter(&self) -> Option<u64> {
+        Some(irq_stats::take_tick_jitter())
+    }
+
+    fn heap(&self) -> Option<HeapCounters> {
+        let heap = mm::heap::statistics();
+        Some(HeapCounters {
+            size: heap.size as u64,
+            used: heap.used as u64,
+            allocations: heap.allocations,
+            frees: heap.frees,
+        })
     }
 }
