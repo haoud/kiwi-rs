@@ -267,6 +267,20 @@ impl FreeList {
         node.prev = None;
     }
 
+    /// Returns the number of blocks in the free list, by walking it.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        let mut count = 0;
+        let mut current = self.head;
+        while let Some(node) = current {
+            // SAFETY: The nodes of the list are valid free blocks owned by the
+            // list, and the list is borrowed so they cannot be modified.
+            current = unsafe { node.as_ref().next };
+            count += 1;
+        }
+        count
+    }
+
     /// Debug function to print the contents of the free list for a given
     /// `order`.
     pub fn debug(&mut self, order: usize) {
@@ -602,6 +616,14 @@ pub fn free(physical: Physical<AllMemory>) {
     unsafe {
         free_list.push(node);
     }
+}
+
+/// Returns the number of free blocks of each order, from the smallest to the
+/// largest. Each free list is walked with its lock held, so this should only
+/// be used for debugging.
+#[must_use]
+pub fn free_blocks() -> [usize; BUCKET_COUNT] {
+    core::array::from_fn(|order| BUCKETS[order].lock().count())
 }
 
 /// Debug function to print the contents of all the free lists in the buddy

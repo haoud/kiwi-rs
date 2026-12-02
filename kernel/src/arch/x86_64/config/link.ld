@@ -36,6 +36,7 @@ SECTIONS
 
     .text : ALIGN(4K)
     {
+        __text_start = .;
         *(.text*)
     }
 

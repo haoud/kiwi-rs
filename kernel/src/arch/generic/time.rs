@@ -21,3 +21,30 @@ pub fn schedule_periodic_timer() {
 pub fn since_last_tick() -> Duration {
     crate::arch::target::time::since_last_tick()
 }
+
+/// Returns a timestamp of the current CPU in cycles of a fast, high-resolution
+/// counter, to measure short durations. The counters of the CPUs are not
+/// synchronized, so only two timestamps taken on the same CPU can be compared.
+#[must_use]
+pub fn timestamp() -> u64 {
+    crate::arch::target::time::timestamp()
+}
+
+/// Returns the frequency of the counter of [`timestamp`] in Hz, or 0 if it is
+/// unknown (e.g. before the timer is calibrated).
+#[must_use]
+pub fn timestamp_frequency() -> u64 {
+    crate::arch::target::time::timestamp_frequency()
+}
+
+/// Converts a number of cycles of [`timestamp`] into nanoseconds. Returns 0 if
+/// the frequency of the counter is unknown.
+#[must_use]
+pub fn cycles_to_nanos(cycles: u64) -> u64 {
+    let frequency = timestamp_frequency();
+    if frequency == 0 {
+        return 0;
+    }
+    let nanos = u128::from(cycles) * 1_000_000_000 / u128::from(frequency);
+    u64::try_from(nanos).unwrap_or(u64::MAX)
+}

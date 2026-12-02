@@ -4,7 +4,9 @@ use macros::init;
 
 use crate::{
     arch::{
+        self,
         addr::VirtualAddress,
+        irq_stats::{self, Source},
         x86_64::{self, cpu::InterruptFrame, gdt},
     },
     driver,
@@ -164,21 +166,26 @@ pub unsafe fn setup() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn trap_handler(frame: &mut InterruptFrame) {
     let vector = (frame.data & 0xFF) as u8;
-    match vector {
-        32 => {
+    let start = arch::time::timestamp();
+    let source = match vector {
+        x86_64::apic::local::timer::IRQ_VECTOR => {
             x86_64::apic::local::timer::handle_irq();
+            Source::Timer
         }
         driver::keyboard::ps2::IRQ_VECTOR => {
             driver::keyboard::ps2::handle_irq();
             x86_64::apic::local::signal_eoi();
+            Source::Keyboard
         }
         vector if usize::from(vector) < EXCEPTIONS.len() => {
             exception(vector, frame);
         }
         _ => {
             log::warn!("Unknown interrupt: {}", vector);
+            Source::Unknown
         }
-    }
+    };
+    irq_stats::record(source, start, arch::time::timestamp());
 }
 
 /// The names of the exceptions of the CPU, indexed by their vector (Intel SDM

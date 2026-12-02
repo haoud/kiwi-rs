@@ -4,6 +4,7 @@ pub mod cpu;
 pub mod frame;
 pub mod framebuffer;
 pub mod irq;
+pub mod irq_stats;
 pub mod log;
 pub mod mem;
 pub mod page;
