@@ -304,7 +304,12 @@ fn memory_freed_on_another_cpu_is_reused() {
         "{} blocks out of {count} went through",
         consumed.load(Ordering::SeqCst)
     );
-    assert!(finished.load(Ordering::SeqCst));
+    // The consumer may take the last block before the producer records that
+    // it finished: wait for the producer instead of reading the flag once.
+    assert!(
+        wait::until(Duration::from_secs(1), || finished.load(Ordering::SeqCst)),
+        "The producer did not finish after sending all its blocks"
+    );
 }
 
 #[ktest]
