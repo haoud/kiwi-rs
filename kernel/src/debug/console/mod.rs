@@ -10,14 +10,12 @@
 //!   key presses, using the current keyboard layout;
 //! - [`input::Interval`] wakes up the console periodically with a timer;
 //! - [`system::KernelSystem`] collects the memory and CPU statistics;
-//! - [`commands`] adds the commands that only make sense in the kernel;
-//! - [`memory`] provides the memory displayed by the memory dump panel.
+//! - [`commands`] adds the commands that only make sense in the kernel.
 //!
 //! The console runs as an asynchronous task on the executor of the CPU that
 //! started it: it sleeps until a key is pressed or its refresh period elapses,
 //! so it does not need a dedicated thread and costs nothing when idle.
-use alloc::boxed::Box;
-use console::{Console, panel::HexDumpPanel};
+use console::Console;
 
 use crate::{
     future,
@@ -28,7 +26,6 @@ use crate::{
 mod backend;
 mod commands;
 mod input;
-mod memory;
 mod system;
 
 /// The period of the ticks of the console: the panels are animated at this
@@ -53,10 +50,6 @@ pub fn start() {
     let (width, height) = (size.width, size.height);
     let mut console = Console::new(system::KernelSystem, width, height);
     commands::register(&mut console);
-    let rodata = memory::kernel_rodata();
-    console.add_panel(Box::new(
-        HexDumpPanel::new("Memory dump · .rodata", rodata).starting_at(memory::first_text(rodata)),
-    ));
 
     log::info!("Debug console started ({width}x{height} cells)");
     let keyboard = input::KeyboardInput::new();

@@ -119,8 +119,7 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 - A text user interface drawn on the framebuffer with
   [Ratatui](https://ratatui.rs), with line editing, command history and
   scrollback.
-- A sidebar that monitors the CPU load and the memory usage, and a scrolling
-  memory dump.
+- A sidebar that monitors the CPU load and the memory usage.
 - Built-in commands: `help`, `cls`, `echo`, `history`, `mem`, `cpu`, `uptime`,
   `ver`, `ps`, `stress`, `keyb` (to change the keyboard layout) and `reboot`.
 
