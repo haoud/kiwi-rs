@@ -56,10 +56,17 @@ interrupt_enter:
     mov rdi, rsp
     call trap_handler
 
-    # TODO: Depending if the interrupt occurred inside the "event loop" of the
-    # kernel or not (e.g. if the interrupt occurred while the kernel was
-    # executing a user/kernel thread), resume the execution of the kernel 
-    # "event loop"
+    # The trap handler returns `TrapExit::Resume` (0) when the interrupted code
+    # must be resumed directly, even if it is a thread: this is the case when
+    # the handler ran on an interrupt stack (IST), where the context of the
+    # thread must not be saved, since the next trap using the same interrupt
+    # stack would overwrite it.
+    test al, al
+    jz trap_resume
+
+    # Otherwise (`TrapExit::Scheduler`), if the trap occurred while the CPU was
+    # running a user/kernel thread, save the context of the thread and return
+    # to the scheduler. Otherwise, resume the interrupted code.
     mov rax, gs:0x08
     cmp rax, 0
     jne thread_trap

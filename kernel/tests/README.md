@@ -133,6 +133,12 @@ the scheduler like in the real kernel: the tests run with the interrupts
 enabled and the timers ticking. Each test is a function that panics when it
 fails.
 
+Since a test runs in a kernel thread with the interrupts enabled, a CPU fault
+in a test (an invalid opcode, a page fault...) kills the test thread instead of
+making the kernel panic (see [docs/exceptions.md](../../docs/exceptions.md)),
+and the test fails with a timeout. To check that a fault makes the kernel
+panic, raise it with the interrupts disabled, under `arch::irq::without`.
+
 By default, a test runs alone on the machine: while it runs, the other
 processors are parked in their timer interrupt (`src/test/exclusive.rs`), and
 only one processor runs the test and the threads it spawns. The global state
