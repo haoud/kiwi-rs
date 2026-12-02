@@ -155,7 +155,7 @@ kiwi-rs/
 │   │   ├── driver/         Device drivers (PS/2 keyboard)
 │   │   ├── video/          Framebuffer and PSF fonts
 │   │   ├── debug/          Kernel side of the debug console
-│   │   ├── library/        Kernel library (locks...)
+│   │   ├── library/        Kernel library (locks, stacks, alignment...)
 │   │   └── config.rs       Compile-time configuration
 │   ├── crates/
 │   │   ├── console/        The debug console, independent from the kernel
