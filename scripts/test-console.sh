@@ -22,24 +22,26 @@ set -eu
 #
 # Exit code: 0 if all the tests passed, 1 otherwise.
 
+. "$(dirname "$0")/progress.sh"
+. "$(dirname "$0")/common.sh"
+require_commands realpath cargo awk
 ROOT=$(realpath "$(dirname "$0")/..")
-. "$ROOT/scripts/progress.sh"
+select_output_level
 
-if progress_interactive; then
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-pretty}
-else
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-summary}
-fi
-
-CARGO="cargo"
-if [ -n "${TOOLCHAIN:-}" ]; then
-    CARGO="cargo +$TOOLCHAIN"
-fi
+# Runs Cargo with the given arguments, with the toolchain `TOOLCHAIN` if set.
+run_cargo() {
+    if [ -n "${TOOLCHAIN:-}" ]; then
+        cargo "+$TOOLCHAIN" "$@"
+    else
+        cargo "$@"
+    fi
+}
 
 # The whole output of Cargo is wanted: nothing to hide.
-if [ "$OUTPUT_LEVEL" = full ] || [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
+if [ "$OUTPUT_LEVEL" = full ]; then
     cd "$ROOT"
-    exec $CARGO test --manifest-path kernel/crates/console/Cargo.toml "$@"
+    run_cargo test --manifest-path kernel/crates/console/Cargo.toml "$@" || exit 1
+    exit 0
 fi
 
 if [ "$OUTPUT_LEVEL" = pretty ]; then
@@ -62,7 +64,7 @@ progress_text() {
 
 progress_start
 STATUS=0
-(cd "$ROOT" && $CARGO test -q --manifest-path kernel/crates/console/Cargo.toml "$@") \
+(cd "$ROOT" && run_cargo test -q --manifest-path kernel/crates/console/Cargo.toml "$@") \
     > "$WORK/output.log" 2>&1 || STATUS=$?
 progress_stop
 
@@ -81,11 +83,9 @@ FAILED=$2
 if [ "$STATUS" -ne 0 ]; then
     cat "$WORK/output.log" 1>&2
     if [ "$FAILED" -gt 0 ]; then
-        echo "test-console: FAILED, $PASSED passed, $FAILED failed" 1>&2
-    else
-        echo "test-console: FAILED, the tests could not be built or run" 1>&2
+        fail "FAILED, $PASSED passed, $FAILED failed"
     fi
-    exit 1
+    fail "FAILED, the tests could not be built or run"
 fi
 if [ "$PASSED" -eq 0 ]; then
     echo "test-console: no test matched the filters" 1>&2

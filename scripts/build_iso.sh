@@ -7,7 +7,7 @@ set -e
 # and build the toolchain in the right directories.
 if [ ! -e ./README.md ]; then
     echo "This script must be run from the root of the project" 1>&2;
-    echo "Try `./scripts/toolchain.sh` from the root of the project" 1>&2;
+    echo 'Try ./scripts/build_iso.sh from the root of the project' 1>&2;
     exit 1;
 fi
 
@@ -33,7 +33,7 @@ cp -v                                   \
     iso/boot/
 
 # Install the kernel. The kernel location is the first argument of this script
-cp -v $1 iso/boot/kiwi.elf
+cp -v "$1" iso/boot/kiwi.elf
 
 # Create the ISO
 xorriso -as mkisofs -b boot/limine-bios-cd.bin          \

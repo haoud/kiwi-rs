@@ -17,8 +17,10 @@ set -eu
 #
 # Exit code: 0 if all the tests passed, 1 otherwise.
 
+. "$(dirname "$0")/progress.sh"
+. "$(dirname "$0")/common.sh"
+require_commands realpath cargo awk sed grep sort
 ROOT=$(realpath "$(dirname "$0")/..")
-. "$ROOT/scripts/progress.sh"
 
 PROFILE=""
 if [ "${1:-}" = "--release" ]; then
@@ -26,14 +28,10 @@ if [ "${1:-}" = "--release" ]; then
     shift
 fi
 
-# Same default output level as `qemu-test.sh`: the spinner is only drawn in an
-# interactive terminal.
-if progress_interactive; then
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-pretty}
-else
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-summary}
-fi
-if [ "$OUTPUT_LEVEL" = pretty ] && [ -z "${KIWI_TEST_VERBOSE:-}" ]; then
+# Same output level as `qemu-test.sh`, checked before the build: the spinner
+# is only drawn in an interactive terminal.
+select_output_level
+if [ "$OUTPUT_LEVEL" = pretty ]; then
     PROGRESS_ENABLED=1
 fi
 
@@ -61,8 +59,7 @@ STATUS=0
 progress_stop
 if [ "$STATUS" -ne 0 ]; then
     cat "$WORK/build.log" 1>&2
-    echo "test-kernel: the build of the tests failed" 1>&2
-    exit 1
+    fail "the build of the tests failed"
 fi
 
 # The test executables, named after their test binary without the hash added by
@@ -84,8 +81,7 @@ grep '"reason":"compiler-artifact"' "$WORK/build.json" |
 
 COUNT=$(wc -l < "$WORK/suites" | tr -d ' ')
 if [ "$COUNT" -eq 0 ]; then
-    echo "test-kernel: no test binary was built" 1>&2
-    exit 1
+    fail "no test binary was built"
 fi
 
 # Run each suite, even if a previous one failed.
@@ -94,6 +90,13 @@ INDEX=0
 FAILED_SUITES=0
 while read -r ORDER NAME EXECUTABLE; do
     INDEX=$((INDEX + 1))
+    # A path that Cargo had to escape in JSON (e.g. with a quote) is not
+    # decoded: report it instead of running something else.
+    if [ ! -f "$EXECUTABLE" ]; then
+        echo "test-kernel: [$INDEX/$COUNT $NAME] the test binary $EXECUTABLE does not exist" 1>&2
+        FAILED_SUITES=$((FAILED_SUITES + 1))
+        continue
+    fi
     KIWI_TEST_SUITE="$INDEX/$COUNT $NAME" KIWI_TEST_RESULTS="$WORK/results" \
         "$ROOT/scripts/qemu-test.sh" "$EXECUTABLE" "$@" < /dev/null ||
         FAILED_SUITES=$((FAILED_SUITES + 1))

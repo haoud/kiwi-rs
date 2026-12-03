@@ -187,7 +187,11 @@ gives the position of the suite in `KIWI_TEST_SUITE` and collects the numbers
 of tests passed and failed in the file named by `KIWI_TEST_RESULTS`, or by
 Cargo through `scripts/runner.sh` (the runner of the kernel target), with the
 arguments given to `cargo test`. The test scripts draw their spinner with
-`scripts/progress.sh`. This script builds a bootable ISO in a
+`scripts/progress.sh`, and share their checks with `scripts/common.sh`: the
+commands they need, the output level and the numbers given in the environment
+are checked before anything is run. The filters can only contain the
+characters of the names of the tests (letters, digits, `_`, `:`, `.` and `-`),
+since they are written on the command line of the kernel. This script builds a bootable ISO in a
 temporary directory (with the Limine configuration of `iso/boot/limine.conf`
 and the options of the runner on the command line of the kernel, without
 touching the files used by `make run`), boots it with `-display none`, the

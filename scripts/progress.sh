@@ -1,10 +1,11 @@
 # A spinner on a single line of the standard error, shared by the test scripts
-# (`qemu-test.sh` and `test-kernel.sh`). This file is sourced, not run.
+# (`qemu-test.sh`, `test-kernel.sh` and `test-console.sh`). This file is
+# sourced, not run.
 #
 # The script that sources it:
-#   - sets `PROGRESS_ENABLED` to 1 to draw the spinner (see
-#     `progress_interactive` to decide), and optionally `PROGRESS_PREFIX`,
-#     written at the start of the line (e.g. `[3/8 heap] `);
+#   - after sourcing this file, sets `PROGRESS_ENABLED` to 1 to draw the
+#     spinner (see `progress_interactive` to decide), and optionally
+#     `PROGRESS_PREFIX`, written at the start of the line (e.g. `[3/8 heap] `);
 #   - defines a function `progress_text`, which prints the text written after
 #     the spinner. It is called twice per second by the process that draws the
 #     spinner, so it must be cheap;
@@ -17,8 +18,11 @@
 # nothing in a process where `IN_JOB` is set, such as a job run in parallel
 # whose output is written to a file.
 
-PROGRESS_ENABLED=${PROGRESS_ENABLED:-0}
-PROGRESS_PREFIX=${PROGRESS_PREFIX:-}
+# Not read from the environment, so that a value set outside of the scripts
+# has no effect.
+PROGRESS_ENABLED=0
+PROGRESS_PREFIX=""
+IN_JOB=""
 PROGRESS_PID=""
 PROGRESS_START=$(date +%s)
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in

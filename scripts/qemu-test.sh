@@ -78,60 +78,71 @@ CONTINUE=$(((0x12 << 1) | 1))
 # GNU `timeout`).
 TIMEOUT=124
 
-# Check that we have at least one argument: the kernel to run.
+. "$(dirname "$0")/progress.sh"
+. "$(dirname "$0")/common.sh"
+
+# Check that we have at least one argument: the kernel to run. It must be a
+# file: its name is used for the directory of its logs, which is emptied.
 if [ $# -lt 1 ]; then
     echo "Usage: $0 <kernel ELF> [filter...]" 1>&2;
     exit 1;
 fi
+if [ ! -f "$1" ]; then
+    fail "the kernel $1 does not exist or is not a file"
+fi
+require_commands realpath od awk sed qemu-system-x86_64 xorriso
 
 KERNEL=$(realpath "$1")
 shift
 
-# The filters: the arguments and `KIWI_TEST_FILTER`, separated by commas. The
-# command line of the kernel is split on spaces, so a filter cannot have one.
+# The filters: the arguments and `KIWI_TEST_FILTER`, separated by commas. They
+# are written on the command line of the kernel, split on spaces, in the
+# configuration of Limine: only the characters of the names of the tests are
+# allowed, so that a filter cannot add an option or a line.
 FILTER=${KIWI_TEST_FILTER:-}
 for argument in "$@"; do
     case "$argument" in
         -*) echo "qemu-test: ignoring the option $argument" 1>&2; continue ;;
-        *\ *) echo "qemu-test: a filter cannot contain a space: $argument" 1>&2; exit 1 ;;
     esac
     FILTER="${FILTER:+$FILTER,}$argument"
 done
+case "$FILTER" in
+    *[!A-Za-z0-9_:,.-]*) fail "a filter can only contain letters, digits, '_', ':', '.' and '-' (filters separated by commas): $FILTER" ;;
+esac
 
 # What is displayed of the output of the tests. The spinner of the `pretty`
 # level is drawn with control characters on the standard error: by default,
 # it is only used if the standard error is an interactive terminal, outside of
 # a CI pipeline, where the control characters would only clutter the output.
-. "$(dirname "$0")/progress.sh"
-if progress_interactive; then
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-pretty}
-else
-    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-summary}
-fi
-if [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
-    OUTPUT_LEVEL=full
-fi
-case "$OUTPUT_LEVEL" in
-    pretty|summary|tests|full) ;;
-    *) echo "qemu-test: unknown KIWI_TEST_OUTPUT: $OUTPUT_LEVEL (pretty, summary, tests or full)" 1>&2; exit 1 ;;
-esac
+select_output_level
 if [ "$OUTPUT_LEVEL" = pretty ]; then
     PROGRESS_ENABLED=1
 fi
 MAX_LINES=${KIWI_TEST_MAX_LINES:-60}
-case "$MAX_LINES" in
-    ''|*[!0-9]*) echo "qemu-test: KIWI_TEST_MAX_LINES must be a number: $MAX_LINES" 1>&2; exit 1 ;;
-esac
+require_number KIWI_TEST_MAX_LINES "$MAX_LINES" 0
 
 # The seed of the order of the tests.
 SEED=${KIWI_TEST_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
+if [ "$SEED" != none ]; then
+    require_number KIWI_TEST_SEED "$SEED" 0
+fi
+
+# The resources of each virtual machine, and the time without output after
+# which it is considered stuck.
+SMP=${KIWI_TEST_SMP:-4}
+require_number KIWI_TEST_SMP "$SMP" 1
+require_number KIWI_TEST_MEMORY "${KIWI_TEST_MEMORY:-128}" 1
+require_number KIWI_TEST_TIMEOUT "${KIWI_TEST_TIMEOUT:-60}" 1
 
 # The number of virtual machines run in parallel.
-SMP=${KIWI_TEST_SMP:-4}
 if [ -z "${KIWI_TEST_JOBS:-}" ]; then
     CPUS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+    case "$CPUS" in
+        ''|*[!0-9]*) CPUS=1 ;;
+    esac
     KIWI_TEST_JOBS=$((CPUS / SMP))
 fi
+require_number KIWI_TEST_JOBS "$KIWI_TEST_JOBS" 0
 JOBS=$KIWI_TEST_JOBS
 if [ "$JOBS" -lt 1 ]; then
     JOBS=1
@@ -214,7 +225,9 @@ trap 'exit 1' INT TERM
 
 # The whole serial output of each boot is kept here, since only a part of it is
 # displayed. The directory of this kernel is emptied first: Cargo runs one
-# kernel per integration test file, whose logs are kept.
+# kernel per integration test file, whose logs are kept. The name of the kernel
+# is the one of a file (checked above), so this is always a subdirectory of
+# `ktest`.
 LOGS="$ROOT/kernel/target/ktest/$(basename "$KERNEL")"
 rm -rf "$LOGS"
 mkdir -p "$LOGS"
@@ -267,14 +280,23 @@ build_iso() {
         "$ISO_DIR/iso/boot/"
     cp "$KERNEL" "$ISO_DIR/iso/boot/kiwi.elf"
 
-    # Create the ISO and deploy Limine to it
-    xorriso -as mkisofs -quiet -b boot/limine-bios-cd.bin   \
-        -no-emul-boot -boot-load-size 4 -boot-info-table    \
-        --efi-boot boot/limine-uefi-cd.bin                  \
-        -efi-boot-part --efi-boot-image                     \
+    # Create the ISO and deploy Limine to it. Their output is only displayed
+    # if they fail.
+    if ! xorriso -as mkisofs -quiet -b boot/limine-bios-cd.bin  \
+        -no-emul-boot -boot-load-size 4 -boot-info-table        \
+        --efi-boot boot/limine-uefi-cd.bin                      \
+        -efi-boot-part --efi-boot-image                         \
         --protective-msdos-label "$ISO_DIR/iso"                 \
-        -o "$ISO_DIR/kiwi.iso" 2>/dev/null
-    "$LIMINE/limine" bios-install "$ISO_DIR/kiwi.iso" >/dev/null 2>&1
+        -o "$ISO_DIR/kiwi.iso" > "$ISO_DIR/xorriso.log" 2>&1; then
+        cat "$ISO_DIR/xorriso.log" 1>&2
+        echo "qemu-test: the ISO image could not be built" 1>&2
+        return 1
+    fi
+    if ! "$LIMINE/limine" bios-install "$ISO_DIR/kiwi.iso" > "$ISO_DIR/limine.log" 2>&1; then
+        cat "$ISO_DIR/limine.log" 1>&2
+        echo "qemu-test: Limine could not be deployed to the ISO image" 1>&2
+        return 1
+    fi
 }
 
 # Returns the size of a file in bytes.
@@ -287,7 +309,7 @@ size_of() {
 # file given as third argument.
 boot() {
     BOOT_DIR=$1
-    build_iso "$BOOT_DIR" "$2"
+    build_iso "$BOOT_DIR" "$2" || return 1
     SERIAL=$3
     : > "$SERIAL"
 
@@ -468,7 +490,10 @@ run_tests() {
         # The serial output is written directly in the logs, where the
         # spinner reads it while the kernel runs, then copied for this script.
         LOG="$LOGS/$(basename "$DIR")-boot$BOOTS.log"
-        boot "$DIR" "$CMDLINE ktest.skip=$FIRST" "$LOG"
+        if ! boot "$DIR" "$CMDLINE ktest.skip=$FIRST" "$LOG"; then
+            progress_stop
+            return 1
+        fi
         progress_stop
         cp "$LOG" "$DIR/serial.log"
         BOOTS=$((BOOTS + 1))
@@ -525,6 +550,17 @@ run_tests() {
     done
 }
 
+# Runs `run_tests` with the given arguments, then marks its directory as done.
+# Since it is called in a condition, `set -e` does not apply to `run_tests`,
+# which handles its errors itself.
+# A directory without this mark at the end belongs to a job that stopped
+# unexpectedly (e.g. the ISO image could not be built), and is reported as
+# failed.
+run_job() {
+    run_tests "$@" || return 1
+    : > "$1/done"
+}
+
 # Runs the given commands lines in parallel, at most `JOBS` at a time, each one
 # in its own directory `<prefix><number>`, and displays their output in order.
 # The output of a single job is displayed while it runs.
@@ -535,7 +571,7 @@ run_parallel() {
     RUNNING=""
     for CMDLINE in "$@"; do
         if [ "$JOBS" -eq 1 ]; then
-            run_tests "$WORK/$PREFIX$NUMBER" "$CMDLINE"
+            run_job "$WORK/$PREFIX$NUMBER" "$CMDLINE" || true
         else
             progress_start
             # Wait for the oldest job when all the slots are taken.
@@ -546,13 +582,13 @@ run_parallel() {
                 RUNNING="$*"
             fi
             mkdir -p "$WORK/$PREFIX$NUMBER"
-            (IN_JOB=1 && run_tests "$WORK/$PREFIX$NUMBER" "$CMDLINE") \
+            (IN_JOB=1 && run_job "$WORK/$PREFIX$NUMBER" "$CMDLINE") \
                 > "$WORK/$PREFIX$NUMBER.out" 2>&1 &
             RUNNING="$RUNNING $!"
         fi
         NUMBER=$((NUMBER + 1))
     done
-    for pid in $RUNNING; do
+    for pid in ${RUNNING:-}; do
         wait "$pid" || true
     done
     progress_stop
@@ -595,14 +631,27 @@ run_parallel shard "$@"
 # Then the tests that need a fresh boot, listed by the first boot of the first
 # shard.
 set --
-for INDEX in $(sed -n 's/.*ktest: fresh=\([0-9][0-9]*\) .*/\1/p' "$WORK/shard0/first.log"); do
+FRESH=""
+if [ -e "$WORK/shard0/first.log" ]; then
+    FRESH=$(sed -n 's/.*ktest: fresh=\([0-9][0-9]*\) .*/\1/p' "$WORK/shard0/first.log")
+fi
+for INDEX in $FRESH; do
     set -- "$@" "ktest.only=$INDEX"
 done
 if [ $# -gt 0 ]; then
     run_parallel fresh "$@"
 fi
 
-# Summary of all the boots.
+# Summary of all the boots. A job that did not finish is reported as failed.
+for DIR in "$WORK"/*/; do
+    DIR=${DIR%/}
+    if [ ! -e "$DIR/done" ]; then
+        echo "<$(basename "$DIR")> (stopped unexpectedly, see the errors above)" >> "$DIR/failed"
+    fi
+    if [ ! -e "$DIR/passed" ]; then
+        : > "$DIR/passed"
+    fi
+done
 FAILED=$(cat "$WORK"/*/failed)
 PASSED=$(cat "$WORK"/*/passed | awk '{ total += $1 } END { print total + 0 }')
 COUNT=0
