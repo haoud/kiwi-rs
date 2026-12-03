@@ -25,9 +25,20 @@ From the root of the repository:
 | `make test`                | All the tests below, except the release build             |
 | `make test-kernel`         | Unit and integration tests of the kernel in QEMU, unoptimized, with overflow checks and debug assertions |
 | `make test-kernel-release` | The same tests with the optimizations of the real kernel  |
-| `make test-console`        | Unit tests of the console crate, on the host               |
+| `make test-console`        | Unit tests of the console crate, on the host (`scripts/test-console.sh`) |
 
-The usual Cargo options work in the `kernel` directory:
+`make test-kernel` runs `scripts/test-kernel.sh`: it builds all the test
+binaries without displaying the output of Cargo (only shown if the build
+fails), then runs each binary (a *suite*: the unit tests, then one per file of
+`kernel/tests/`) with its position, and ends with a summary of all the suites.
+Each suite runs even if a previous one failed. Likewise, `make test-console`
+only displays a summary line (`test-console: all the 58 tests passed`), unless
+the build or a test fails; `KIWI_TEST_OUTPUT=full` displays the whole output of
+Cargo.
+
+The usual Cargo options also work in the `kernel` directory, where Cargo runs
+each test binary itself, with its own output and without the numbering of the
+suites:
 
 ```sh
 cargo test --lib                  # unit tests only
@@ -42,14 +53,55 @@ From the root of the repository, the same filter is given with
 Every command exits with a non-zero code if a test fails, so they can be used
 as is in a CI pipeline (no display or human interaction is needed).
 
+### Output
+
+By default, only the essentials are displayed: the summary of each suite,
+and the output of the tests that did not pass, limited to their last 60 lines
+(the panic is at the end). In an interactive terminal, a spinner on a single
+line shows the suite being run and its progress:
+
+```text
+[1/7 kernel] ⠹ 42/220 tests, 1 failed (12 s)
+```
+
+Once a suite has run, the spinner is replaced by its summary, and
+`make test-kernel` ends with the summary of all the suites:
+
+```text
+qemu-test: [1/7 kernel] all the 220 tests passed
+qemu-test: [2/7 boot] all the 7 tests passed
+...
+qemu-test: [7/7 scheduler] all the 8 tests passed
+test-kernel: 7 suites, 261 tests passed
+```
+
+The level of detail is chosen with `KIWI_TEST_OUTPUT`:
+
+| `KIWI_TEST_OUTPUT`  | Displayed                                                          |
+|---------------------|--------------------------------------------------------------------|
+| `pretty`            | Like `summary`, with the spinner and the number of tests finished out of the total, and without the seed when all the tests pass. Default in an interactive terminal |
+| `summary`           | The seed, the tests that did not pass and the summary. Default when the standard error is not a terminal, in a CI pipeline (`CI` is set, as most CI services do) or with `TERM=dumb` |
+| `tests`             | The result line of every test as well, without the logs of the kernel |
+| `full`              | The whole output of the tests, with the logs of the kernel         |
+
+```sh
+make test-kernel KIWI_TEST_OUTPUT=tests
+KIWI_TEST_OUTPUT=full KIWI_TEST_MAX_LINES=200 cargo test --test scheduler
+```
+
+The whole serial output of each boot is always kept in
+`kernel/target/ktest/<test binary>/<shard>-boot<n>.log`, emptied at the start
+of each run of the binary. When a test fails, the summary gives this path.
+
 ### Order of the tests
 
 The tests are shuffled at each run, so that a test that depends on the tests
-run before it is noticed. The seed is printed at the beginning of each test
-binary:
+run before it is noticed. The seed is printed in the summary of a suite that
+failed, and at the beginning of each suite with the levels other than
+`pretty`:
 
 ```text
-qemu-test: seed 2263601814 (replay this order with KIWI_TEST_SEED=2263601814), 1 job(s)
+qemu-test: [5/7 heap] seed 2263601814 (replay this order with KIWI_TEST_SEED=2263601814), 1 job(s)
 ```
 
 To investigate a failure, run the tests again in the same order with
@@ -129,9 +181,13 @@ tests that need a fresh boot).
 
 ### Runner
 
-Cargo runs the test binaries with `scripts/runner.sh` (the runner of the
-kernel target), which hands them to `scripts/qemu-test.sh` with the arguments
-given to `cargo test` (the filters). This script builds a bootable ISO in a
+Each test binary is run by `scripts/qemu-test.sh`, with the filters as
+arguments: either by `scripts/test-kernel.sh` (`make test-kernel`), which
+gives the position of the suite in `KIWI_TEST_SUITE` and collects the numbers
+of tests passed and failed in the file named by `KIWI_TEST_RESULTS`, or by
+Cargo through `scripts/runner.sh` (the runner of the kernel target), with the
+arguments given to `cargo test`. The test scripts draw their spinner with
+`scripts/progress.sh`. This script builds a bootable ISO in a
 temporary directory (with the Limine configuration of `iso/boot/limine.conf`
 and the options of the runner on the command line of the kernel, without
 touching the files used by `make run`), boots it with `-display none`, the
@@ -162,7 +218,9 @@ Environment variables:
 | `KIWI_TEST_SMP`     | 4                                  | Processors of each virtual machine            |
 | `KIWI_TEST_MEMORY`  | 128                                | Memory of each virtual machine, in MiB        |
 | `KIWI_TEST_ACCEL`   | `tcg`                              | QEMU accelerator (`tcg` for reproducibility, `kvm` is faster) |
-| `KIWI_TEST_VERBOSE` | unset                              | Display the whole serial output, boot log included, while the kernel runs |
+| `KIWI_TEST_OUTPUT`  | `pretty` or `summary`              | What is displayed: `pretty`, `summary`, `tests` or `full` (see [Output](#output)) |
+| `KIWI_TEST_MAX_LINES` | 60                               | Lines displayed for a test that did not pass (the last ones) |
+| `KIWI_TEST_VERBOSE` | unset                              | Display the whole serial output, boot log included, while the kernel runs (implies `full`) |
 
 ## Adding tests
 

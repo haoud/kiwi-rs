@@ -1,0 +1,94 @@
+#!/bin/sh
+set -eu
+
+# Builds and runs the tests of the debug console crate (`kernel/crates/console`)
+# on the host. This is what `make test-console` runs.
+#
+# The output of Cargo and of the test harness is only displayed if the build or
+# a test fails: otherwise, a single summary line is written, in the style of
+# `qemu-test.sh`. In an interactive terminal, a spinner is drawn while the
+# tests are built and run (see `progress.sh`).
+#
+# Usage: test-console.sh [cargo test arguments...]
+#
+# The arguments are given to `cargo test` (e.g. a filter on the names of the
+# tests). The output level is chosen with `KIWI_TEST_OUTPUT`, like for the tests
+# of the kernel: `full` displays the whole output of Cargo, the other levels
+# only the summary (and the output if a test fails). The toolchain is chosen
+# with `TOOLCHAIN` (e.g. `nightly-2026-02-02`), if set.
+#
+# The tests are run from the root of the repository, so that the configuration
+# of the kernel (target and build-std) does not apply.
+#
+# Exit code: 0 if all the tests passed, 1 otherwise.
+
+ROOT=$(realpath "$(dirname "$0")/..")
+. "$ROOT/scripts/progress.sh"
+
+if progress_interactive; then
+    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-pretty}
+else
+    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-summary}
+fi
+
+CARGO="cargo"
+if [ -n "${TOOLCHAIN:-}" ]; then
+    CARGO="cargo +$TOOLCHAIN"
+fi
+
+# The whole output of Cargo is wanted: nothing to hide.
+if [ "$OUTPUT_LEVEL" = full ] || [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
+    cd "$ROOT"
+    exec $CARGO test --manifest-path kernel/crates/console/Cargo.toml "$@"
+fi
+
+if [ "$OUTPUT_LEVEL" = pretty ]; then
+    PROGRESS_ENABLED=1
+fi
+PROGRESS_PREFIX="[console] "
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/kiwi-test-console.XXXXXX")
+cleanup() {
+    progress_stop
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# The text of the spinner while the tests are built and run.
+progress_text() {
+    echo "building and running the tests"
+}
+
+progress_start
+STATUS=0
+(cd "$ROOT" && $CARGO test -q --manifest-path kernel/crates/console/Cargo.toml "$@") \
+    > "$WORK/output.log" 2>&1 || STATUS=$?
+progress_stop
+
+# The numbers of tests passed and failed, summed over the test binaries (the
+# unit tests and the documentation tests).
+set -- $(awk '/^test result:/ {
+        for (i = 1; i < NF; i++) {
+            if ($(i + 1) ~ /^passed/) passed += $i
+            if ($(i + 1) ~ /^failed/) failed += $i
+        }
+    }
+    END { print passed + 0, failed + 0 }' "$WORK/output.log")
+PASSED=$1
+FAILED=$2
+
+if [ "$STATUS" -ne 0 ]; then
+    cat "$WORK/output.log" 1>&2
+    if [ "$FAILED" -gt 0 ]; then
+        echo "test-console: FAILED, $PASSED passed, $FAILED failed" 1>&2
+    else
+        echo "test-console: FAILED, the tests could not be built or run" 1>&2
+    fi
+    exit 1
+fi
+if [ "$PASSED" -eq 0 ]; then
+    echo "test-console: no test matched the filters" 1>&2
+    exit 0
+fi
+echo "test-console: all the $PASSED tests passed" 1>&2

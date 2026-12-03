@@ -42,8 +42,31 @@ set -eu
 #   KIWI_TEST_SMP      number of processors of each virtual machine (4)
 #   KIWI_TEST_MEMORY   memory of each virtual machine, in MiB (128)
 #   KIWI_TEST_ACCEL    QEMU accelerator, e.g. `kvm` (`tcg` by default)
-#   KIWI_TEST_VERBOSE  if set, display the whole serial output of each boot,
-#                      boot log included
+#   KIWI_TEST_OUTPUT   what is displayed of the output of the tests:
+#                        - `pretty` (default in an interactive terminal): like
+#                          `summary`, with a spinner that shows the number of
+#                          tests finished out of the total while they run;
+#                        - `summary` (default otherwise: in a CI pipeline, i.e.
+#                          when `CI` is set, with `TERM=dumb`, or when the
+#                          standard error is not a terminal): only the tests
+#                          that did not pass, each one limited to
+#                          KIWI_TEST_MAX_LINES lines, and the summary;
+#                        - `tests`: the result line of every test as well;
+#                        - `full`: the whole output of the tests, with the
+#                          logs of the kernel.
+#                      The whole serial output of each boot is always kept in
+#                      `kernel/target/ktest/<kernel ELF>/`.
+#   KIWI_TEST_MAX_LINES  maximum number of lines displayed for a test that did
+#                      not pass (60): the last lines are kept, since they
+#                      contain the panic
+#   KIWI_TEST_VERBOSE  if set, display the whole serial output of each boot
+#                      while it runs, boot log included (implies `full`)
+#
+# Set by `test-kernel.sh`, which runs every test binary of the kernel:
+#   KIWI_TEST_SUITE    the suite run, e.g. `3/8 heap`, written at the start of
+#                      the line of the spinner and of the summary
+#   KIWI_TEST_RESULTS  a file to which the numbers of tests passed and failed
+#                      are added, separated by a space
 
 # The values written by the kernel to the `isa-debug-exit` device. QEMU exits
 # with `(value << 1) | 1`. They must match the ones of `kernel/src/test/qemu.rs`.
@@ -75,6 +98,31 @@ for argument in "$@"; do
     FILTER="${FILTER:+$FILTER,}$argument"
 done
 
+# What is displayed of the output of the tests. The spinner of the `pretty`
+# level is drawn with control characters on the standard error: by default,
+# it is only used if the standard error is an interactive terminal, outside of
+# a CI pipeline, where the control characters would only clutter the output.
+. "$(dirname "$0")/progress.sh"
+if progress_interactive; then
+    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-pretty}
+else
+    OUTPUT_LEVEL=${KIWI_TEST_OUTPUT:-summary}
+fi
+if [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
+    OUTPUT_LEVEL=full
+fi
+case "$OUTPUT_LEVEL" in
+    pretty|summary|tests|full) ;;
+    *) echo "qemu-test: unknown KIWI_TEST_OUTPUT: $OUTPUT_LEVEL (pretty, summary, tests or full)" 1>&2; exit 1 ;;
+esac
+if [ "$OUTPUT_LEVEL" = pretty ]; then
+    PROGRESS_ENABLED=1
+fi
+MAX_LINES=${KIWI_TEST_MAX_LINES:-60}
+case "$MAX_LINES" in
+    ''|*[!0-9]*) echo "qemu-test: KIWI_TEST_MAX_LINES must be a number: $MAX_LINES" 1>&2; exit 1 ;;
+esac
+
 # The seed of the order of the tests.
 SEED=${KIWI_TEST_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
 
@@ -103,11 +151,59 @@ if [ ! -e "$LIMINE/limine-bios-cd.bin" ] ||
     (cd "$ROOT" && ./scripts/build_limine.sh) 1>&2
 fi
 
+# The suite run by this script, when it is run by `test-kernel.sh` (e.g. `3/8
+# heap`): it starts the line of the spinner and the messages of the summary.
+SUITE=""
+if [ -n "${KIWI_TEST_SUITE:-}" ]; then
+    SUITE="[$KIWI_TEST_SUITE] "
+fi
+PROGRESS_PREFIX=$SUITE
+
+# Prints the number of tests finished, failed, and to run in all, read from
+# the serial output of the boots, written in `LOGS` while the kernel runs. The
+# total is the sum of the tests announced by the first boot of each shard,
+# and of the tests that need a fresh boot, listed by the first boot of the
+# first shard.
+progress_counts() {
+    set -- "$LOGS"/*.log
+    if [ ! -e "$1" ]; then
+        echo "0 0 0"
+        return
+    fi
+    awk '
+        FNR == 1 {
+            name = FILENAME
+            sub(/.*\//, "", name)
+        }
+        /ktest: test [0-9]+ [^ ]+ \.\.\. (ok|FAILED)/ { finished++ }
+        /ktest: test [0-9]+ [^ ]+ \.\.\. FAILED/ { failed++ }
+        /ktest: running [0-9]+ tests/ && name ~ /^shard[0-9]+-boot0\.log$/ {
+            for (i = 1; i < NF; i++) if ($i == "running") total += $(i + 1)
+        }
+        /ktest: fresh=/ && name == "shard0-boot0.log" { total++ }
+        END { print finished + 0, failed + 0, total + 0 }
+    ' "$@" 2>/dev/null || echo "0 0 0"
+}
+
+# The text of the spinner (see `progress.sh`): the number of tests finished out
+# of the total, and of the tests that failed.
+progress_text() {
+    set -- $(progress_counts)
+    if [ "$3" -eq 0 ]; then
+        echo "starting"
+    elif [ "$2" -gt 0 ]; then
+        echo "$1/$3 tests, $2 failed"
+    else
+        echo "$1/$3 tests"
+    fi
+}
+
 # Everything is built in a temporary directory, without touching `iso/` and
 # `bin/kiwi.iso` that are used by `make run`. The directory is removed when
 # the script exits, and the virtual machines still running are stopped.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/kiwi-test.XXXXXX")
 cleanup() {
+    progress_stop
     for pid in $(jobs -p); do
         kill "$pid" 2>/dev/null || true
     done
@@ -115,6 +211,13 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+
+# The whole serial output of each boot is kept here, since only a part of it is
+# displayed. The directory of this kernel is emptied first: Cargo runs one
+# kernel per integration test file, whose logs are kept.
+LOGS="$ROOT/kernel/target/ktest/$(basename "$KERNEL")"
+rm -rf "$LOGS"
+mkdir -p "$LOGS"
 
 # Copies its input, replacing consecutive repetitions of the same line (e.g.
 # the same error logged in a loop) by this line and their number.
@@ -180,12 +283,12 @@ size_of() {
 }
 
 # Boots the kernel in the given directory with the given command line, and
-# stores the exit code of QEMU in `STATUS`. The serial output is saved in
-# `<directory>/serial.log`.
+# stores the exit code of QEMU in `STATUS`. The serial output is written in the
+# file given as third argument.
 boot() {
     BOOT_DIR=$1
     build_iso "$BOOT_DIR" "$2"
-    SERIAL="$BOOT_DIR/serial.log"
+    SERIAL=$3
     : > "$SERIAL"
 
     # `-no-reboot` turns a triple fault into an exit with the code 0, which is
@@ -257,18 +360,80 @@ boot() {
     fi
 }
 
-# Displays the output of the last boot in the given directory. Only the
-# output of the tests is displayed, without the boot log, unless the kernel
-# failed before running any test.
+# Copies its input, keeping only its last `MAX_LINES` lines, preceded by the
+# number of lines omitted.
+last_lines() {
+    awk -v max="$MAX_LINES" '
+        { lines[NR] = $0 }
+        END {
+            first = 1
+            if (NR > max) {
+                print "    (" (NR - max) " lines omitted)"
+                first = NR - max + 1
+            }
+            for (i = first; i <= NR; i++) print lines[i]
+        }
+    '
+}
+
+# Copies the output of the tests given in input, keeping only what is required
+# by the output level (see `KIWI_TEST_OUTPUT`). The output is split in one part
+# per test, from the line that starts it to the line that starts the next one:
+# the part of a test that did not pass (no `... ok` line: it failed, panicked
+# unexpectedly, or stopped the kernel) is displayed, limited to its first line
+# and its last `MAX_LINES` lines. At the `tests` level, the result line of the
+# tests that passed is displayed as well.
+select_output() {
+    awk -v level="$OUTPUT_LEVEL" -v max="$MAX_LINES" '
+        function flush(    first, i) {
+            if (count > 0 && !passed) {
+                print part[1]
+                first = 2
+                if (count - 1 > max) {
+                    print "    (" (count - 1 - max) " lines omitted)"
+                    first = count - max + 1
+                }
+                for (i = first; i <= count; i++) print part[i]
+            }
+            count = 0
+            passed = 0
+        }
+        { sub(/\r$/, "") }
+        /ktest: test [0-9]+ [^ ]+ \.\.\.$/ {
+            flush()
+            part[++count] = $0
+            next
+        }
+        /ktest: done/ {
+            flush()
+            next
+        }
+        count == 0 { next }
+        {
+            part[++count] = $0
+            if ($0 ~ /ktest: test [0-9]+ [^ ]+ \.\.\. ok/) {
+                passed = 1
+                if (level == "tests") print
+            }
+        }
+        END { flush() }
+    '
+}
+
+# Displays the output of the last boot in the given directory, as required by
+# the output level (see `KIWI_TEST_OUTPUT`). If the kernel failed before
+# running any test, the end of the whole output is displayed instead.
 show_output() {
     OUTPUT="$1/serial.log"
     if [ -n "${KIWI_TEST_VERBOSE:-}" ]; then
         # The output was already displayed while the kernel was running.
         :
-    elif grep -q "ktest:" "$OUTPUT"; then
+    elif ! grep -q "ktest:" "$OUTPUT"; then
+        collapse < "$OUTPUT" | last_lines
+    elif [ "$OUTPUT_LEVEL" = full ]; then
         sed -n '/ktest:/,$p' "$OUTPUT" | collapse
     else
-        collapse < "$OUTPUT"
+        collapse < "$OUTPUT" | select_output
     fi
 }
 
@@ -297,8 +462,16 @@ run_tests() {
     : > "$DIR/passed"
     : > "$DIR/first.log"
     FIRST=0
+    BOOTS=0
     while :; do
-        boot "$DIR" "$CMDLINE ktest.skip=$FIRST"
+        progress_start
+        # The serial output is written directly in the logs, where the
+        # spinner reads it while the kernel runs, then copied for this script.
+        LOG="$LOGS/$(basename "$DIR")-boot$BOOTS.log"
+        boot "$DIR" "$CMDLINE ktest.skip=$FIRST" "$LOG"
+        progress_stop
+        cp "$LOG" "$DIR/serial.log"
+        BOOTS=$((BOOTS + 1))
         show_output "$DIR"
         if [ "$FIRST" -eq 0 ]; then
             cp "$DIR/serial.log" "$DIR/first.log"
@@ -364,6 +537,7 @@ run_parallel() {
         if [ "$JOBS" -eq 1 ]; then
             run_tests "$WORK/$PREFIX$NUMBER" "$CMDLINE"
         else
+            progress_start
             # Wait for the oldest job when all the slots are taken.
             set -- $RUNNING
             if [ $# -ge "$JOBS" ]; then
@@ -372,7 +546,8 @@ run_parallel() {
                 RUNNING="$*"
             fi
             mkdir -p "$WORK/$PREFIX$NUMBER"
-            run_tests "$WORK/$PREFIX$NUMBER" "$CMDLINE" > "$WORK/$PREFIX$NUMBER.out" 2>&1 &
+            (IN_JOB=1 && run_tests "$WORK/$PREFIX$NUMBER" "$CMDLINE") \
+                > "$WORK/$PREFIX$NUMBER.out" 2>&1 &
             RUNNING="$RUNNING $!"
         fi
         NUMBER=$((NUMBER + 1))
@@ -380,6 +555,7 @@ run_parallel() {
     for pid in $RUNNING; do
         wait "$pid" || true
     done
+    progress_stop
     if [ "$JOBS" -gt 1 ]; then
         I=0
         while [ "$I" -lt "$NUMBER" ]; do
@@ -397,7 +573,11 @@ fi
 if [ -n "$FILTER" ]; then
     OPTIONS="$OPTIONS ktest.filter=$FILTER"
 fi
-echo "qemu-test: seed $SEED (replay this order with KIWI_TEST_SEED=$SEED), $JOBS job(s)" 1>&2;
+# The seed is also given in the summary when a test fails, the only case where
+# it is needed: the `pretty` level does not repeat it here.
+if [ "$OUTPUT_LEVEL" != pretty ]; then
+    echo "qemu-test: ${SUITE}seed $SEED (replay this order with KIWI_TEST_SEED=$SEED), $JOBS job(s)" 1>&2;
+fi
 
 # Run the tests, split between the virtual machines.
 SHARDS=""
@@ -425,11 +605,23 @@ fi
 # Summary of all the boots.
 FAILED=$(cat "$WORK"/*/failed)
 PASSED=$(cat "$WORK"/*/passed | awk '{ total += $1 } END { print total + 0 }')
+COUNT=0
 if [ -n "$FAILED" ]; then
     COUNT=$(printf '%s\n' "$FAILED" | wc -l | tr -d ' ')
-    echo "qemu-test: FAILED, $PASSED passed, $COUNT failed (seed $SEED):" 1>&2;
+fi
+# The numbers of tests passed and failed, for `test-kernel.sh`.
+if [ -n "${KIWI_TEST_RESULTS:-}" ]; then
+    echo "$PASSED $COUNT" >> "$KIWI_TEST_RESULTS"
+fi
+if [ -n "$FAILED" ]; then
+    echo "qemu-test: ${SUITE}FAILED, $PASSED passed, $COUNT failed (seed $SEED):" 1>&2;
     printf '%s\n' "$FAILED" | sed 's/^/  - /' 1>&2;
+    echo "qemu-test: full logs in ${LOGS#"$ROOT"/}/" 1>&2;
     exit 1;
 fi
 
-echo "qemu-test: all the $PASSED tests passed" 1>&2;
+if [ "$PASSED" -eq 0 ]; then
+    echo "qemu-test: ${SUITE}no test matched the filters" 1>&2;
+    exit 0;
+fi
+echo "qemu-test: ${SUITE}all the $PASSED tests passed" 1>&2;
