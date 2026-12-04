@@ -13,5 +13,5 @@ case "$1" in
     */deps/*) KERNEL="kernel/$1"; shift; exec ./scripts/qemu-test.sh "$KERNEL" "$@" ;;
 esac
 
-./scripts/build_iso.sh kernel/$1
+./scripts/build_iso.sh "kernel/$1"
 ./scripts/run_iso.sh

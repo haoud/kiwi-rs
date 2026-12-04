@@ -7,7 +7,7 @@ set -e
 # and build the toolchain in the right directories.
 if [ ! -e ./README.md ]; then
 	echo "This script must be run from the root of the project" 1>&2;
-	echo "Try `./scripts/toolchain.sh` from the root of the project" 1>&2;
+	echo 'Try ./scripts/build_limine.sh from the root of the project' 1>&2;
 	exit 1;
 fi
 
@@ -15,12 +15,18 @@ fi
 mkdir -p bin
 mkdir -p bin/src
 
-# Downloading and extracting limine
+# Downloading and extracting limine. A directory left by a previous run (e.g. an
+# interrupted build) is reused rather than deleted: remove it by hand to
+# download Limine again.
 cd bin/src
-echo "Downloading limine..."
-git clone https://github.com/limine-bootloader/limine.git \
-    --branch=v10.x-binary \
-    --depth=1
+if [ -d limine ]; then
+	echo "Limine is already downloaded in bin/src/limine"
+else
+	echo "Downloading limine..."
+	git clone https://github.com/limine-bootloader/limine.git \
+	    --branch=v10.x-binary \
+	    --depth=1
+fi
 
 # Build limine
 echo "Building limine..."

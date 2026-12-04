@@ -7,7 +7,7 @@ set -e
 # and build the toolchain in the right directories.
 if [ ! -e ./README.md ]; then
 	echo "This script must be run from the root of the project" 1>&2;
-	echo "Try `./scripts/toolchain.sh` from the root of the project" 1>&2;
+	echo 'Try ./scripts/run_iso.sh from the root of the project' 1>&2;
 	exit 1;
 fi
 

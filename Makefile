@@ -37,17 +37,16 @@ test:
 # integration tests (kernel/tests), without optimizations and with the overflow
 # checks and the debug assertions enabled
 test-kernel:
-	cd kernel && cargo test --no-fail-fast
+	@./scripts/test-kernel.sh
 
 # Run the tests of the kernel in QEMU, with the optimizations of the kernel
 test-kernel-release:
-	cd kernel && cargo test --release --no-fail-fast
+	@./scripts/test-kernel.sh --release
 
-# Run the tests of the console crate on the host. They are run from the root
-# of the repository so that the configuration of the kernel (target and
-# build-std) does not apply.
+# Run the tests of the console crate on the host. Only a summary is displayed,
+# unless a test fails (see scripts/test-console.sh).
 test-console:
-	cargo +$(TOOLCHAIN) test --manifest-path kernel/crates/console/Cargo.toml
+	@TOOLCHAIN=$(TOOLCHAIN) ./scripts/test-console.sh
 
 # Check the formatting and the lints of all the code (kernel with and without
 # the debug console, tests, procedural macros and console crate). Any clippy
