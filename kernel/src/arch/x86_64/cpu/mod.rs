@@ -7,6 +7,9 @@ pub mod cr3;
 pub mod cr4;
 pub mod rflags;
 
+/// The size of a cache line on `x86_64` processors, in bytes.
+pub const CACHE_LINE_SIZE: usize = 64;
+
 /// The stack frame of an interrupt handler. This structure is used to store
 /// the state of the CPU when an interrupt occurs, and it is passed to the
 /// interrupt handler as an argument.

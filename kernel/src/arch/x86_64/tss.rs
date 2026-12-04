@@ -1,6 +1,53 @@
 use macros::{init, per_cpu};
 
-use crate::{arch::x86_64, library::lock::spin::Spinlock};
+use crate::{
+    arch::{self, x86_64},
+    library::{align::PageAligned, lock::spin::Spinlock, stack::Stack},
+};
+
+/// The stacks of the Interrupt Stack Table (IST): the CPU switches to one of
+/// them, whatever the current stack is, when an exception whose IDT descriptor
+/// names it occurs. They are used for the exceptions that can occur when the
+/// current stack is unusable (a kernel stack overflow causes a double fault)
+/// or at any time, even in the middle of a stack switch (NMI, machine check).
+///
+/// The values are the indexes written in the IDT descriptors: the IST entries
+/// are numbered from 1, 0 meaning that the current stack is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InterruptStack {
+    /// The stack of the double fault exception (#DF).
+    DoubleFault = 1,
+
+    /// The stack of the non-maskable interrupt (NMI).
+    Nmi = 2,
+
+    /// The stack of the machine check exception (#MC).
+    MachineCheck = 3,
+}
+
+impl InterruptStack {
+    /// All the interrupt stacks, allocated for each CPU core.
+    pub const ALL: [Self; 3] = [Self::DoubleFault, Self::Nmi, Self::MachineCheck];
+
+    /// The size of each interrupt stack, in bytes. The handlers only build and
+    /// log a report before panicking, but unoptimized builds use much more
+    /// stack than optimized ones.
+    #[cfg(debug_assertions)]
+    pub const SIZE: usize = 16 * 4096; // 64 KiB
+    #[cfg(not(debug_assertions))]
+    pub const SIZE: usize = 4 * 4096; // 16 KiB
+
+    /// Returns the index of the stack in the IST, as written in an IDT
+    /// descriptor (from 1 to 7).
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The type of an interrupt stack.
+type IstStack = Stack<u8, { InterruptStack::SIZE }, PageAligned>;
 
 /// Represents the Task State Segment (TSS) structure. It is used by the
 /// interrupt to determine which stack to use when handling an interrupt and
@@ -43,9 +90,35 @@ static TSS: Spinlock<TaskStateSegment> = Spinlock::new(TaskStateSegment::default
 /// The caller must call this function only once during the initialization of
 /// the kernel and after the per-CPU data has been initialized as well as the
 /// GDT structure.
+///
+/// # Panics
+/// Panics if the boot allocator cannot allocate the interrupt stacks of the
+/// current CPU core (see [`arch::boot::allocate`]).
 #[init]
 pub unsafe fn setup() {
-    x86_64::gdt::load_tss(core::ptr::from_ref(&*TSS.local().lock()));
+    TSS.local().with_lock(|tss| {
+        for stack in InterruptStack::ALL {
+            // The interrupt stacks are allocated with the boot allocator, like
+            // the per-CPU data, because the heap is not available yet when the
+            // first CPU core is initialized. They are never freed.
+            // The memory is allocated with the alignment of a stack.
+            #[allow(clippy::cast_ptr_alignment)]
+            let memory = arch::boot::allocate(
+                core::mem::size_of::<IstStack>(),
+                core::mem::align_of::<IstStack>(),
+            )
+            .cast::<IstStack>();
+
+            // SAFETY: The memory is valid for reads and writes, properly
+            // aligned and large enough for a stack, and nothing else uses it.
+            // A stack only contains uninitialized bytes, so the memory does
+            // not need to be initialized to be a valid stack.
+            let memory: &'static IstStack = unsafe { &*memory };
+            tss.ist[usize::from(stack.index() - 1)] = memory.top().addr() as u64;
+        }
+        x86_64::gdt::load_tss(core::ptr::from_ref(&*tss));
+    });
+
     x86_64::opcode::ltr(x86_64::gdt::Selector::TSS.value());
 }
 

@@ -133,6 +133,12 @@ the scheduler like in the real kernel: the tests run with the interrupts
 enabled and the timers ticking. Each test is a function that panics when it
 fails.
 
+Since a test runs in a kernel thread with the interrupts enabled, a CPU fault
+in a test (an invalid opcode, a page fault...) kills the test thread instead of
+making the kernel panic (see [docs/exceptions.md](../../docs/exceptions.md)),
+and the test fails with a timeout. To check that a fault makes the kernel
+panic, raise it with the interrupts disabled, under `arch::irq::without`.
+
 By default, a test runs alone on the machine: while it runs, the other
 processors are parked in their timer interrupt (`src/test/exclusive.rs`), and
 only one processor runs the test and the threads it spawns. The global state
@@ -158,7 +164,7 @@ The options of the attribute, separated by commas:
 | `should_panic(expected = "text")`   | The test passes only if it panics with a message containing `text` |
 | `ignore`                            | The test is compiled but not run                               |
 | `fresh_boot`                        | The test is run alone, in a kernel booted only for it, after the other tests |
-| `timeout = <seconds>`               | The test fails if it runs longer (30 s by default)             |
+| `timeout = <seconds>`               | The test fails if it runs longer (30 s by default, multiplied by `KIWI_TEST_TIME_SCALE`) |
 | `smp`                               | The other processors keep running while the test runs          |
 
 Besides `assert!`, which stops the test, `expect!`, `expect_eq!` and
@@ -173,11 +179,19 @@ boot. The timeout is checked by the kernel at each tick of the timers: a
 test that exceeds it is reported, then the kernel is booted again for the
 next tests.
 
+The timeouts only detect a test that is stuck. On a slow machine, such as the
+runners of the CI, they are multiplied by `KIWI_TEST_TIME_SCALE` (3 in the
+CI): the timeout of each test, the timeouts of `test::wait::until`, and the
+watchdog of the runner (`KIWI_TEST_TIMEOUT`). A duration that a test measures
+or expects, such as a timer that must not fire too early, or a delay of
+`test::wait::for_duration`, is not multiplied.
+
 The runner reads its options on the command line of the kernel
 (`src/test/options.rs`): `ktest.filter`, `ktest.seed`, `ktest.skip` (the
 tests already run by the previous boots), `ktest.shard` (the part of the
-tests run by this virtual machine) and `ktest.only` (a single test, for the
-tests that need a fresh boot).
+tests run by this virtual machine), `ktest.only` (a single test, for the
+tests that need a fresh boot) and `ktest.time_scale` (the factor of the
+timeouts).
 
 ### Runner
 
@@ -219,6 +233,7 @@ Environment variables:
 | `KIWI_TEST_SEED`    | random                             | Seed of the order of the tests, or `none` for the order of the compiler |
 | `KIWI_TEST_JOBS`    | host processors / `KIWI_TEST_SMP`  | Virtual machines run in parallel              |
 | `KIWI_TEST_TIMEOUT` | 60                                 | Seconds without any output before a boot is considered stuck |
+| `KIWI_TEST_TIME_SCALE` | 1                               | Factor (1 to 100) by which the timeouts are multiplied on a slow machine (3 in the CI) |
 | `KIWI_TEST_SMP`     | 4                                  | Processors of each virtual machine            |
 | `KIWI_TEST_MEMORY`  | 128                                | Memory of each virtual machine, in MiB        |
 | `KIWI_TEST_ACCEL`   | `tcg`                              | QEMU accelerator (`tcg` for reproducibility, `kvm` is faster) |

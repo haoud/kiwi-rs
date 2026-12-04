@@ -83,8 +83,12 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
   bootloader, from an ISO image that works with both BIOS and UEFI.
 - SMP support: every CPU found by the bootloader is started and used by the
   scheduler (up to 64 CPUs by default, see `MAX_CPUS`).
-- GDT, TSS and IDT setup. CPU exceptions panic with a report instead of
-  silently hanging.
+- GDT, TSS and IDT setup. CPU exceptions are reported with the registers, the
+  decoded error code and a backtrace (see [docs/exceptions.md](docs/exceptions.md)):
+  a fault in a kernel thread kills only that thread, and the others make the
+  kernel panic. The double fault, the NMI and the machine check run on their
+  own stacks, so that a kernel stack overflow is still reported.
+- A panic on one CPU stops all the other CPUs.
 - Interrupts through the Local APIC and the I/O APIC (the legacy PIC is
   disabled).
 
@@ -155,7 +159,7 @@ kiwi-rs/
 │   │   ├── driver/         Device drivers (PS/2 keyboard)
 │   │   ├── video/          Framebuffer and PSF fonts
 │   │   ├── debug/          Kernel side of the debug console
-│   │   ├── library/        Kernel library (locks...)
+│   │   ├── library/        Kernel library (locks, stacks, alignment...)
 │   │   └── config.rs       Compile-time configuration
 │   ├── crates/
 │   │   ├── console/        The debug console, independent from the kernel

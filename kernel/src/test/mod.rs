@@ -28,6 +28,11 @@
 //! A test runs alone on the machine: the other CPUs are parked while it runs
 //! (see [`exclusive`]), unless it is declared with `#[ktest(smp)]`.
 //!
+//! The timeouts of the tests (the timeout of each test, and the ones given to
+//! [`wait::until`]) only detect a test that is stuck. On a slow machine, they
+//! are all multiplied by the factor given with `ktest.time_scale` (see
+//! [`scaled`]), without changing what the tests check.
+//!
 //! TODO: Audit the tests with mutation testing (e.g. `cargo-mutants`, which
 //! works with this runner since `cargo test` fails when a test fails): a test
 //! that still passes when the code it tests is broken does not test it.
@@ -35,7 +40,7 @@ use alloc::vec::Vec;
 use core::{
     fmt::Write,
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
 use crate::time::{duration::Duration, jiffies};
@@ -51,7 +56,8 @@ pub mod wait;
 
 /// The time after which a test is considered stuck, unless it sets another
 /// one with `#[ktest(timeout = <seconds>)]`. It is generous, since the tests
-/// run without hardware acceleration on some hosts.
+/// run without hardware acceleration on some hosts, and multiplied by the
+/// factor of `ktest.time_scale` (see [`scaled`]).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A test, registered by the `#[ktest]` attribute.
@@ -240,6 +246,24 @@ static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Set by the first CPU that reports a timeout, so that it is reported once.
 static TIMED_OUT: AtomicBool = AtomicBool::new(false);
 
+/// The factor by which the timeouts of the tests are multiplied, read from
+/// `ktest.time_scale` by the runner before the first test.
+static TIME_SCALE: AtomicU32 = AtomicU32::new(1);
+
+/// Returns the given timeout multiplied by the factor given with
+/// `ktest.time_scale` (1 by default, see [`options::Options::time_scale`]).
+///
+/// It is applied to the timeout of each test and to the timeouts of
+/// [`wait::until`]: a timeout only detects a test that is stuck, so it can be
+/// longer on a slow machine. A duration that a test measures or expects (a
+/// timer that must not fire too early, for example) must not be scaled.
+#[must_use]
+pub fn scaled(timeout: Duration) -> Duration {
+    // The factor is at most `options::MAX_TIME_SCALE`, and the timeouts of
+    // the tests are a few seconds: the product cannot overflow.
+    timeout * TIME_SCALE.load(Ordering::Relaxed)
+}
+
 /// Reports an expectation that does not hold. Called by the `expect!` macros.
 pub fn expectation_failed(message: core::fmt::Arguments, file: &str, line: u32) {
     let cpu = crate::arch::smp::cpu_identifier();
@@ -264,6 +288,7 @@ pub fn start(test_main: fn()) -> ! {
 /// are all run during the same boot, even if some of them fail.
 pub fn runner(tests: &[&Test]) {
     let options = options::Options::from_cmdline();
+    TIME_SCALE.store(options.time_scale, Ordering::Relaxed);
     let plan = options.plan(tests);
     if options.skip == 0 {
         announce(tests, &options, plan.len());
@@ -308,7 +333,7 @@ fn run(test: &Test, position: usize) {
         exclusive::begin();
     }
     let start = jiffies::jiffies();
-    let timeout = jiffies::Tick::from(test.timeout).as_u64();
+    let timeout = jiffies::Tick::from(scaled(test.timeout)).as_u64();
     DEADLINE.store(start.as_u64().saturating_add(timeout), Ordering::SeqCst);
     (test.function)();
     DEADLINE.store(u64::MAX, Ordering::SeqCst);
@@ -347,7 +372,7 @@ pub fn check_timeout() {
     }
     let position = POSITION.load(Ordering::SeqCst);
     let name = current().map_or("<unknown>", |test| test.name);
-    let timeout = current().map_or(DEFAULT_TIMEOUT, |test| test.timeout);
+    let timeout = scaled(current().map_or(DEFAULT_TIMEOUT, |test| test.timeout));
     log::error!(
         "ktest: test {position} {name} ... FAILED: timeout after {} s",
         timeout.as_secs()
@@ -470,10 +495,24 @@ fn select(tests: &[&Test], mut keep: impl FnMut(&Test) -> bool) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Truncated, shuffle};
+    use super::{Truncated, scaled, shuffle};
     use crate::test::ktest;
+    use crate::time::duration::Duration;
     use alloc::vec::Vec;
     use core::fmt::Write;
+
+    /// The factor is 1 unless the tests are run with `ktest.time_scale`: the
+    /// expected value follows it, without changing it for the other tests.
+    #[ktest]
+    fn scaled_multiplies_by_the_time_scale() {
+        let scale = super::TIME_SCALE.load(core::sync::atomic::Ordering::Relaxed);
+        assert!(scale >= 1);
+        assert_eq!(
+            scaled(Duration::from_millis(1500)),
+            Duration::from_millis(1500 * u64::from(scale))
+        );
+        assert_eq!(scaled(Duration::ZERO), Duration::ZERO);
+    }
 
     #[ktest]
     fn shuffle_is_a_permutation_that_depends_on_the_seed() {

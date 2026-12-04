@@ -68,6 +68,27 @@ pub unsafe fn set_kstack(kstack: usize) {
     );
 }
 
+/// Returns the kernel stack pointer saved for the current CPU at offset 0x08
+/// of the per-CPU data area. It is not zero only while the current CPU runs a
+/// thread: it is then the stack pointer of the scheduler, to which the CPU
+/// returns when the thread traps.
+///
+/// The per-CPU data area must have been initialized with [`setup`].
+#[must_use]
+pub fn kstack() -> usize {
+    let kstack: usize;
+    // SAFETY: Reading the per-CPU data area after it has been initialized is
+    // safe, and offset 0x08 always contains the saved kernel stack pointer.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, gs:0x08",
+            out(reg) kstack,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    kstack
+}
+
 /// Sets the user stack pointer for the current CPU by writing the provided
 /// `ustack` value to the GS segment register at offset 0x10.
 ///

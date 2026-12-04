@@ -222,6 +222,20 @@ pub fn current_task_id() -> Option<usize> {
         .map(|task| usize::from(task.id().clone()))
 }
 
+/// Returns the identifier of the task running on the current CPU, if any and
+/// if it can be known without waiting: `None` is also returned if the current
+/// task is locked. This is meant for the code that cannot wait for a lock,
+/// such as an exception handler that may have interrupted the owner of the
+/// lock on the same CPU.
+#[must_use]
+pub fn try_current_task_id() -> Option<usize> {
+    CURRENT_TASK
+        .local()
+        .try_lock()?
+        .as_ref()
+        .map(|task| usize::from(task.id().clone()))
+}
+
 /// Returns the identifier and the state of every task that currently exists
 /// in the system.
 #[must_use]

@@ -5,6 +5,10 @@ use core::fmt;
 
 use super::{Test, select, shuffle};
 
+/// The largest factor accepted by `ktest.time_scale`. A larger one is ignored,
+/// so that a scaled timeout cannot overflow.
+pub const MAX_TIME_SCALE: u32 = 100;
+
 /// Asks the bootloader for the command line of the kernel.
 static CMDLINE_REQUEST: limine::request::ExecutableCmdlineRequest =
     limine::request::ExecutableCmdlineRequest::new();
@@ -34,6 +38,12 @@ pub struct Options {
     /// the plan, starting with the test at `index`, so that `count` virtual
     /// machines can share the tests.
     pub shard: (usize, usize),
+
+    /// `ktest.time_scale=<factor>`: the factor by which the timeouts of the
+    /// tests are multiplied (see [`super::scaled`]), for slow machines such as
+    /// the runners of a CI pipeline. It is 1 by default, and a value of 0 or
+    /// above [`MAX_TIME_SCALE`] is ignored.
+    pub time_scale: u32,
 }
 
 impl Options {
@@ -69,6 +79,10 @@ impl Options {
             seed: argument("ktest.seed").and_then(|seed| seed.parse().ok()),
             only: argument("ktest.only").and_then(|only| only.parse().ok()),
             shard,
+            time_scale: argument("ktest.time_scale")
+                .and_then(|scale| scale.parse().ok())
+                .filter(|scale| (1..=MAX_TIME_SCALE).contains(scale))
+                .unwrap_or(1),
         }
     }
 
@@ -119,6 +133,9 @@ impl fmt::Display for Options {
         if self.shard.1 > 1 {
             write!(f, ", shard {}/{}", self.shard.0, self.shard.1)?;
         }
+        if self.time_scale != 1 {
+            write!(f, ", time scale {}", self.time_scale)?;
+        }
         Ok(())
     }
 }
@@ -127,7 +144,7 @@ impl fmt::Display for Options {
 /// `scripts/qemu-test.sh`.
 #[cfg(test)]
 mod tests {
-    use super::Options;
+    use super::{MAX_TIME_SCALE, Options};
     use crate::test::{ShouldPanic, Test, ktest};
     use crate::time::duration::Duration;
     use alloc::vec::Vec;
@@ -152,6 +169,7 @@ mod tests {
         assert_eq!(options.seed, None);
         assert_eq!(options.only, None);
         assert_eq!(options.shard, (0, 1));
+        assert_eq!(options.time_scale, 1);
     }
 
     #[ktest]
@@ -163,6 +181,31 @@ mod tests {
         assert_eq!(options.seed, Some(42));
         assert_eq!(options.shard, (1, 4));
         assert_eq!(Options::parse("ktest.only=7").only, Some(7));
+        assert_eq!(Options::parse("ktest.time_scale=3").time_scale, 3);
+    }
+
+    #[ktest]
+    fn time_scale_out_of_range_is_ignored() {
+        assert_eq!(Options::parse("ktest.time_scale=0").time_scale, 1);
+        assert_eq!(Options::parse("ktest.time_scale=abc").time_scale, 1);
+        assert_eq!(Options::parse("ktest.time_scale=-2").time_scale, 1);
+        let largest = alloc::format!("ktest.time_scale={MAX_TIME_SCALE}");
+        let above = alloc::format!("ktest.time_scale={}", MAX_TIME_SCALE + 1);
+        let parse = |cmdline: alloc::string::String| {
+            Options::parse(alloc::boxed::Box::leak(cmdline.into_boxed_str())).time_scale
+        };
+        assert_eq!(parse(largest), MAX_TIME_SCALE);
+        assert_eq!(parse(above), 1);
+    }
+
+    #[ktest]
+    fn time_scale_is_displayed_when_it_is_not_one() {
+        let display = |cmdline| alloc::format!("{}", Options::parse(cmdline));
+        assert_eq!(display("ktest.seed=7"), "seed 7");
+        assert_eq!(
+            display("ktest.seed=7 ktest.time_scale=3"),
+            "seed 7, time scale 3"
+        );
     }
 
     #[ktest]

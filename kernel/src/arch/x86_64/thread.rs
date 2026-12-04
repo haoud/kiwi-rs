@@ -1,8 +1,4 @@
-use core::{
-    mem::MaybeUninit,
-    ops::{Deref, DerefMut},
-    ptr::NonNull,
-};
+use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 
@@ -11,6 +7,7 @@ use crate::{
         cpu::{self, rflags},
         gdt,
     },
+    library::{align::PageAligned, stack::Stack},
     scheduler::{self, task::TaskState},
 };
 
@@ -60,6 +57,9 @@ impl LocalContext {
     /// Creates a new `LocalContext` with the given function as the entry point
     /// and the given parameter as the argument to the function that will be
     /// stored in the `rdi` register.
+    // The top of a stack is aligned on a page, so the interrupt frame placed
+    // just below it is properly aligned.
+    #[allow(clippy::cast_ptr_alignment)]
     fn new(function: usize, param: usize) -> Self {
         let mut kstack = KernelStack::new();
 
@@ -135,12 +135,14 @@ impl LocalContext {
 /// below the stack silently, instead of faulting on the guard page.
 #[derive(Debug)]
 pub struct KernelStack {
-    inner: Box<MaybeUninit<KernelStackData>>,
+    inner: Box<Stack<u8, { KernelStack::SIZE }, PageAligned>>,
 }
 
 impl KernelStack {
     /// The default size of the kernel stack in bytes. It must be a multiple
-    /// of the page size (4096 bytes), or things could break horribly !
+    /// of the page size (4096 bytes): the stack is aligned on a page, and
+    /// [`Stack`] checks at compile time that its size is a multiple of its
+    /// alignment.
     ///
     /// Unoptimized builds use much more stack than optimized ones (every local
     /// variable and temporary lives on the stack), so they get a larger stack.
@@ -155,7 +157,7 @@ impl KernelStack {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: Box::new_uninit(),
+            inner: Stack::new_boxed(),
         }
     }
 
@@ -163,59 +165,28 @@ impl KernelStack {
     /// the stack is the highest address, when the stack starts at the bottom
     /// and grows downwards.
     #[must_use]
-    pub fn top_mut(&mut self) -> *mut KernelStackData {
-        // SAFETY: All the requirements to the `add` method are met, since the
-        // pointer is non-null and properly aligned, and the offset is within
-        // the bounds of the allocated memory.
-        unsafe { self.inner.as_mut_ptr().cast::<KernelStackData>().add(1) }
+    pub fn top_mut(&mut self) -> *mut u8 {
+        self.inner.top_mut()
     }
 
     /// Returns a const pointer to the top of the kernel stack. The top of the
     /// stack is the highest address, when the stack starts at the bottom and
     /// grows downwards.
     #[must_use]
-    pub fn top(&self) -> *const KernelStackData {
-        // SAFETY: All the requirements to the `add` method are met, since the
-        // pointer is non-null and properly aligned, and the offset is within
-        // the bounds of the allocated memory.
-        unsafe { self.inner.as_ptr().cast::<KernelStackData>().add(1) }
+    pub fn top(&self) -> *const u8 {
+        self.inner.top()
     }
 
     /// Returns a pointer to the bottom of the kernel stack.
     #[must_use]
     pub fn bottom(&self) -> *const u8 {
-        self.inner.as_ptr().cast::<u8>()
+        self.inner.bottom()
     }
 }
 
 impl Default for KernelStack {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// A structure that represents the data stored on the kernel stack. We need
-/// to create a separate structure for the kernel stack data to ensure that
-/// the stack is properly aligned on a 4096-byte boundary.
-/// Therefore, this structure dereferences into its inner data since the
-/// structure itself is just required to the alignment constraint.
-#[derive(Debug)]
-#[repr(align(4096))]
-pub struct KernelStackData {
-    data: [u8; KernelStack::SIZE],
-}
-
-impl Deref for KernelStackData {
-    type Target = [u8; KernelStack::SIZE];
-
-    fn deref(&self) -> &Self::Target {
-        &self.data
-    }
-}
-
-impl DerefMut for KernelStackData {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.data
     }
 }
 
