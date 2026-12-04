@@ -39,6 +39,11 @@ set -eu
 #                      boot is considered stuck (60). The kernel itself stops
 #                      a test that exceeds its own timeout (30 s by default):
 #                      this one only catches a kernel that cannot report it.
+#   KIWI_TEST_TIME_SCALE  factor by which the timeouts are multiplied, from 1
+#                      (the default) to 100, for a slow machine such as a CI
+#                      runner: the timeout of each test, the timeouts of the
+#                      waits of the tests (`ktest.time_scale`), and
+#                      KIWI_TEST_TIMEOUT
 #   KIWI_TEST_SMP      number of processors of each virtual machine (4)
 #   KIWI_TEST_MEMORY   memory of each virtual machine, in MiB (128)
 #   KIWI_TEST_ACCEL    QEMU accelerator, e.g. `kvm` (`tcg` by default)
@@ -133,6 +138,18 @@ SMP=${KIWI_TEST_SMP:-4}
 require_number KIWI_TEST_SMP "$SMP" 1
 require_number KIWI_TEST_MEMORY "${KIWI_TEST_MEMORY:-128}" 1
 require_number KIWI_TEST_TIMEOUT "${KIWI_TEST_TIMEOUT:-60}" 1
+
+# The factor by which the timeouts are multiplied on a slow machine, given to
+# the kernel. The largest one matches `MAX_TIME_SCALE` in
+# `kernel/src/test/options.rs`.
+TIME_SCALE=${KIWI_TEST_TIME_SCALE:-1}
+require_number KIWI_TEST_TIME_SCALE "$TIME_SCALE" 1
+if [ "$TIME_SCALE" -gt 100 ]; then
+    fail "KIWI_TEST_TIME_SCALE must be at most 100: $TIME_SCALE"
+fi
+# The seconds without any output on the serial port before a boot is
+# considered stuck: a longer test stays silent longer.
+WATCHDOG_TIMEOUT=$((${KIWI_TEST_TIMEOUT:-60} * TIME_SCALE))
 
 # The number of virtual machines run in parallel.
 if [ -z "${KIWI_TEST_JOBS:-}" ]; then
@@ -335,7 +352,7 @@ boot() {
     # directory so that a timeout can be told apart from another exit.
     rm -f "$BOOT_DIR/timeout"
     (
-        LIMIT=$((${KIWI_TEST_TIMEOUT:-60} * 10))
+        LIMIT=$((WATCHDOG_TIMEOUT * 10))
         LEFT=$LIMIT
         LAST=0
         TICK=0
@@ -535,7 +552,7 @@ run_tests() {
 
         # Otherwise, the kernel hang or crashed without reporting the test.
         if [ "$STATUS" -eq "$TIMEOUT" ]; then
-            REASON="no output for ${KIWI_TEST_TIMEOUT:-60} s"
+            REASON="no output for $WATCHDOG_TIMEOUT s"
         else
             REASON="unexpected exit of QEMU (code $STATUS)"
         fi
@@ -608,6 +625,9 @@ if [ "$SEED" != "none" ]; then
 fi
 if [ -n "$FILTER" ]; then
     OPTIONS="$OPTIONS ktest.filter=$FILTER"
+fi
+if [ "$TIME_SCALE" -ne 1 ]; then
+    OPTIONS="$OPTIONS ktest.time_scale=$TIME_SCALE"
 fi
 # The seed is also given in the summary when a test fails, the only case where
 # it is needed: the `pretty` level does not repeat it here.

@@ -19,6 +19,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
+    # The runners are slow for the tests: QEMU emulates the processor (TCG),
+    # and a single virtual machine with 4 processors runs on 4 virtual CPUs.
+    # The timeouts of the tests, which only detect a test that is stuck, are
+    # therefore multiplied by 3 (see `kernel/tests/README.md`).
+    env:
+      KIWI_TEST_TIME_SCALE: 3
+
     steps:
       - name: Checkout the repository
         uses: actions/checkout@v4

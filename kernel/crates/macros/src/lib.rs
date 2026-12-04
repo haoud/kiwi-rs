@@ -141,7 +141,8 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
 /// - `smp`: the other CPUs keep running while the test runs. Without it, they
 ///   are parked (see `kernel::test::exclusive`).
 /// - `timeout = <seconds>`: the time after which the test is considered stuck
-///   (see `kernel::test::DEFAULT_TIMEOUT`).
+///   (see `kernel::test::DEFAULT_TIMEOUT`), multiplied on a slow machine by
+///   the factor of `ktest.time_scale` (see `kernel::test::scaled`).
 ///
 /// The macro keeps the function as is and registers a `kernel::test::Test`
 /// describing it with the `#[test_case]` attribute of the unstable
