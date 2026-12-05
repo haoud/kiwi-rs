@@ -211,6 +211,7 @@ dependencies = [
  "log",
  "macros",
  "pc-keyboard",
+ "ring",
  "static_assertions",
  "usize_cast",
  "zerocopy",

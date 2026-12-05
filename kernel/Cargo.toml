@@ -54,6 +54,7 @@ bitflags = { workspace = true }
 zerocopy = { workspace = true }
 console = { workspace = true, optional = true }
 macros = { workspace = true }
+ring = { workspace = true, features = ["alloc"] }
 log = { workspace = true }
 
 # Scancode decoding and keyboard layouts
