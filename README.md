@@ -129,7 +129,8 @@ kiwi-rs/
 │   ├── tests/              Integration tests, run in QEMU
 │   ├── crates/
 │   │   ├── console/        The debug console, independent from the kernel
-│   │   └── macros/         Procedural macros (e.g. #[init])
+│   │   ├── macros/         Procedural macros (e.g. #[init])
+│   │   └── ring/           Ring buffers (lock-free SPSC included), no_std
 │   └── assets/fonts/       Embedded Terminus fonts
 ├── user/                   Userspace programs (empty for now)
 ├── iso/                    Files copied into the bootable ISO (Limine config)

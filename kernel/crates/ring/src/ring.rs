@@ -22,7 +22,9 @@ pub type SliceRing<'a, T> = RingBuffer<T, &'a mut [Slot<T>]>;
 /// memory after its creation.
 ///
 /// A ring buffer is accessed through `&mut self`: to share it, wrap it in a
-/// lock.
+/// lock. For a single producer and a single consumer that must not take a lock
+/// (e.g. an interrupt handler and a task), use a [`Spsc`](crate::Spsc)
+/// instead.
 ///
 /// When the buffer is full, [`push`](Self::push) gives the new element back,
 /// while [`push_overwrite`](Self::push_overwrite) replaces the oldest one.
