@@ -29,7 +29,7 @@ TOOLCHAIN := $(shell sed -n 's/^channel = "\(.*\)"/\1/p' kernel/rust-toolchain.t
 # Run all the tests, even if some of them fail
 test:
 	@status=0; \
-	$(MAKE) test-console || status=1; \
+	$(MAKE) test-crates || status=1; \
 	$(MAKE) test-kernel || status=1; \
 	exit $$status
 
@@ -43,10 +43,17 @@ test-kernel:
 test-kernel-release:
 	@./scripts/test-kernel.sh --release
 
+# Run the tests of the crates that do not depend on the kernel on the host,
+# even if some of them fail
+test-crates:
+	@status=0; \
+	$(MAKE) test-console || status=1; \
+	exit $$status
+
 # Run the tests of the console crate on the host. Only a summary is displayed,
-# unless a test fails (see scripts/test-console.sh).
+# unless a test fails (see scripts/test-crate.sh).
 test-console:
-	@TOOLCHAIN=$(TOOLCHAIN) ./scripts/test-console.sh
+	@TOOLCHAIN=$(TOOLCHAIN) ./scripts/test-crate.sh console
 
 # Check the formatting and the lints of all the code (kernel with and without
 # the debug console, tests, procedural macros and console crate). Any clippy

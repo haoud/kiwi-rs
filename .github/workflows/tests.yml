@@ -1,7 +1,8 @@
 # Runs the checks of Kiwi on each push to master and on each pull request: the
-# formatting and the lints (rustfmt, clippy), the tests of the debug console on
-# the host, then the unit and integration tests of the kernel in QEMU, in debug
-# and in release builds. See `kernel/tests/README.md` for the details.
+# formatting and the lints (rustfmt, clippy), the tests of the crates that do
+# not depend on the kernel on the host, then the unit and integration tests of
+# the kernel in QEMU, in debug and in release builds. See
+# `kernel/tests/README.md` for the details.
 #
 # QEMU emulates the processor (TCG), like on a development machine without
 # KVM: it is slower, but the timings are the ones the tests were written for.
@@ -50,8 +51,8 @@ jobs:
       - name: Check the formatting and the lints
         run: make lint
 
-      - name: Test the debug console
-        run: make test-console
+      - name: Test the crates on the host (debug console)
+        run: make test-crates
 
       - name: Test the kernel (debug build)
         run: make test-kernel
