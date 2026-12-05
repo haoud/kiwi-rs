@@ -145,8 +145,8 @@ Every interrupt goes through `trap_handler`:
 4. For a vector of the devices, the line of the vector is looked up, and
    `irq::handle` calls the handler of the line, by reference, while holding
    the lock of its descriptor. A vector without line, or a line without
-   handler, is logged as unexpected, and an interrupt that its handler does
-   not claim (`NotHandled`) is logged too.
+   handler, is unexpected, and an interrupt that its handler does not claim
+   (`NotHandled`) is unclaimed (see [Unclaimed interrupts](#unclaimed-interrupts)).
 5. The end of interrupt is signaled to the local APIC, unless the handler
    already did it.
 6. The trap returns to the scheduler, which decides whether the interrupted
@@ -175,6 +175,31 @@ the same guarantees as Linux without copying anything:
 
 In exchange, a handler must never request a line nor drop a registration: it
 would wait for the lock it holds, or take the locks in the wrong order.
+
+## Unclaimed interrupts
+
+The spurious interrupts, the unexpected ones and the ones that a handler does
+not claim may come in floods: a line stuck active, or a device that is not
+configured, raises them as fast as they are handled. Writing a log line on the
+serial port costs far more than handling an interrupt (about 500 times more
+under QEMU), so logging each of them would freeze the CPU that receives them.
+
+They are counted with a `ReportLimit` (`kernel/src/library/report.rs`), and
+only the first 1000 are logged. The last message logged says that the next
+ones will not be, so that their absence is not a surprise:
+
+```text
+Interrupt on line 1 not handled (#1)
+...
+Interrupt on line 1 not handled (#1000, the next ones are not logged anymore)
+```
+
+The unclaimed interrupts are counted per line, in its descriptor, and the
+count starts again when a handler is registered: the limit only silences the
+line that floods the log. The spurious and unexpected interrupts of `x86_64`
+are counted in the dispatch, for all the vectors together. Linux counts the
+unclaimed interrupts in a similar way (`note_interrupt`), and also disables a
+line whose interrupts are almost never claimed, which Kiwi does not do yet.
 
 ## Locking
 
@@ -217,7 +242,8 @@ even requested again, its new handler is called once for nothing, and returns
   and the polarity given by the ACPI tables.
 - The vectors are global, not per CPU as in Linux: the affinity of an
   interrupt cannot be changed yet.
-- An interrupt that no handler claims is only logged: a line stuck active
-  is not disabled, unlike in Linux (`note_interrupt`).
+- An interrupt that no handler claims is only counted, and logged up to a
+  limit: a line stuck active is not disabled, unlike in Linux
+  (`note_interrupt`).
 - The lines are not shared (see [One handler per line](#one-handler-per-line)).
 - No MSI or MSI-X, and no deferred work (bottom halves, threaded handlers).

@@ -94,7 +94,7 @@ impl Drop for Registration {
     fn drop(&mut self) {
         let handler = descriptor::get(self.line).with_lock(|descriptor| {
             arch::target::irq::deactivate_line(self.line);
-            descriptor.take()
+            descriptor.unregister()
         });
         drop(handler);
     }
@@ -116,17 +116,17 @@ pub fn request(line: Line, handler: Handler) -> Result<Registration, Error> {
     }
 
     arch::target::irq::check_line(line)?;
-    let mut desc = descriptor::get(line).lock();
-    if desc.is_some() {
+    let mut descriptor = descriptor::get(line).lock();
+    if descriptor.has_handler() {
         return Err(Error::LineBusy);
     }
     // The handler is registered before the line is enabled: an interrupt
     // received right after is handled. If the line cannot be enabled, the
     // handler is dropped with the error, after the lock is released.
-    *desc = Some(handler);
+    descriptor.register(handler);
     if let Err(error) = arch::target::irq::activate_line(line) {
-        let handler = desc.take();
-        drop(desc);
+        let handler = descriptor.unregister();
+        drop(descriptor);
         drop(handler);
         return Err(error);
     }

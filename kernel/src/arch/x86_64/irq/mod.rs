@@ -3,13 +3,16 @@
 //! dispatch of the interrupts ([`dispatch`]). The handlers of the lines are
 //! kept by the arch-neutral code ([`crate::arch::irq`]), which calls the
 //! functions of this module. See `docs/interrupts.md`.
-use crate::arch::{
-    irq::{self, Context},
-    x86_64::{
-        self, apic,
-        cpu::{Privilege, rflags},
-        trap::TrapExit,
+use crate::{
+    arch::{
+        irq::{self, Context},
+        x86_64::{
+            self, apic,
+            cpu::{Privilege, rflags},
+            trap::TrapExit,
+        },
     },
+    library::report::ReportLimit,
 };
 
 pub mod chip;
@@ -73,6 +76,21 @@ pub const fn from_user(frame: &Frame) -> bool {
     frame.cs.0 & 0b11 == Privilege::User as u64
 }
 
+/// The number of spurious interrupts, and of unexpected interrupts, logged by
+/// [`dispatch`]: they may come in floods, so the next ones are not logged.
+///
+/// TODO: Count them per vector instead of for all the vectors together, like
+/// the unclaimed interrupts of a line: a single vector that floods the log
+/// should not silence the others.
+const UNEXPECTED_LOG_LIMIT: u64 = 1000;
+
+/// The spurious interrupts (local APIC and legacy PIC).
+static SPURIOUS: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
+
+/// The interrupts on a vector of the devices without line, or on a system
+/// vector without handler.
+static UNEXPECTED: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
+
 /// Dispatches the interrupt `vector`, which is not an exception:
 ///
 /// - The timer is called directly, like the system interrupts of Linux.
@@ -83,6 +101,9 @@ pub const fn from_user(frame: &Frame) -> bool {
 ///   handler did not do it. It is signaled after the handler so that a
 ///   level-triggered interrupt is not raised again before its device was
 ///   serviced.
+///
+/// Only the first spurious and unexpected interrupts are logged (see
+/// [`UNEXPECTED_LOG_LIMIT`]).
 ///
 /// The line of a vector is read, then the lock of the vectors is released
 /// before the handler is called. If the line is disabled meanwhile, the
@@ -97,19 +118,23 @@ pub fn dispatch(vector: Vector, frame: &Frame) -> TrapExit {
         apic::local::timer::handle_irq(&context);
         context
     } else if Vector::LEGACY_PIC.contains(&number) || vector == Vector::SPURIOUS {
-        log::warn!("Spurious interrupt on vector {vector}");
+        if let Some(report) = SPURIOUS.record() {
+            log::warn!("Spurious interrupt on vector {vector} ({report})");
+        }
         return TrapExit::Resume;
     } else if Vector::DEVICES.contains(&number) {
         let line = chip::line_of(vector);
         let context = Context::new(line, frame);
         if let Some(line) = line {
             irq::handle(line, &context);
-        } else {
-            log::warn!("Unexpected interrupt on vector {vector}");
+        } else if let Some(report) = UNEXPECTED.record() {
+            log::warn!("Unexpected interrupt on vector {vector} ({report})");
         }
         context
     } else {
-        log::warn!("Unexpected system interrupt on vector {vector}");
+        if let Some(report) = UNEXPECTED.record() {
+            log::warn!("Unexpected system interrupt on vector {vector} ({report})");
+        }
         Context::new(None, frame)
     };
 
