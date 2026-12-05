@@ -25,12 +25,6 @@ impl Duration {
     /// A `Duration` that represents zero time.
     pub const ZERO: Self = Self { nanos: 0 };
 
-    /// Returns a `Duration` that represents zero time.
-    #[must_use]
-    pub const fn none() -> Self {
-        Self { nanos: 0 }
-    }
-
     /// Creates a new `Duration` from the given number of nanoseconds.
     #[must_use]
     pub const fn from_nanos(nanos: u64) -> Self {
@@ -198,7 +192,6 @@ mod tests {
 
     #[ktest]
     fn zero_is_the_empty_duration() {
-        assert_eq!(Duration::ZERO, Duration::none());
         assert_eq!(Duration::ZERO.as_nanos(), 0);
         assert_eq!(Duration::ZERO, Duration::from_secs(0));
     }

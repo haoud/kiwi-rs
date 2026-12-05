@@ -128,8 +128,13 @@ impl Response {
 }
 
 /// The number of times the status register is polled before giving up. Since
-/// reading an I/O port takes about one microsecond, this is roughly 100 ms.
-const TIMEOUT: Timeout = Timeout::Iter(100_000);
+/// reading an I/O port takes about one microsecond, this is roughly 10 ms.
+const TIMEOUT: Timeout = Timeout::Iter(10_000);
+
+/// The number of times the status register is polled while waiting for the
+/// result of the self test of the keyboard after a reset, which can take
+/// several hundred milliseconds on real hardware: roughly one second.
+const RESET_TIMEOUT: Timeout = Timeout::Iter(1_000_000);
 
 /// The reasons why the keyboard cannot be initialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -175,7 +180,6 @@ pub unsafe fn setup() -> Result<(), Error> {
     // Disable the interrupts and enable the translation to scancode set 1.
     let config = (read_config()? - (Config::PORT1_IRQ | Config::PORT2_IRQ)) | Config::TRANSLATION;
     write_config(config)?;
-
     send_command(Command::TestController)?;
     match read_response()? {
         Response::CONTROLLER_TEST_PASSED => {}
@@ -185,7 +189,6 @@ pub unsafe fn setup() -> Result<(), Error> {
     // The self test may reset the controller on some hardware, so write the
     // configuration again.
     write_config(config)?;
-
     send_command(Command::TestPort1)?;
     match read_response()? {
         Response::PORT_TEST_PASSED => {}
@@ -196,7 +199,7 @@ pub unsafe fn setup() -> Result<(), Error> {
     // Reset the keyboard to put it in a known state. Some keyboards do not
     // support the reset command, so a failure is not fatal.
     match send_to_device(DeviceCommand::Reset) {
-        Ok(()) => match read_response() {
+        Ok(()) => match read_data_within(RESET_TIMEOUT).map(Response) {
             Ok(Response::SELF_TEST_PASSED) => {}
             result => log::warn!("PS/2: unexpected keyboard reset result: {result:?}"),
         },
@@ -208,6 +211,7 @@ pub unsafe fn setup() -> Result<(), Error> {
     // Writing the configuration byte read while the port was disabled would
     // disable the port again: clear the corresponding bit.
     write_config((config - Config::PORT1_CLOCK_DISABLED) | Config::PORT1_IRQ)?;
+
     // The keyboard is never removed: its handler is never unregistered.
     irq::request(IRQ_LINE, Handler::function(handle_irq))
         .map_err(Error::Interrupt)?
@@ -303,10 +307,16 @@ fn read_response() -> Result<Response, Error> {
 
 /// Reads a byte from the data port, once one is available.
 fn read_data() -> Result<u8, Error> {
+    read_data_within(TIMEOUT)
+}
+
+/// Reads a byte from the data port, once one is available, giving up after
+/// `timeout`.
+fn read_data_within(timeout: Timeout) -> Result<u8, Error> {
     // SAFETY: Polling the status register has no side effect, and the data
     // port is read only once a byte is available.
     unsafe {
-        match STATUS_COMMAND.poll_until(Status::OUTPUT_FULL.bits(), Poll::Set, TIMEOUT) {
+        match STATUS_COMMAND.poll_until(Status::OUTPUT_FULL.bits(), Poll::Set, timeout) {
             PollResult::Success => Ok(DATA.read()),
             _ => Err(Error::Timeout),
         }

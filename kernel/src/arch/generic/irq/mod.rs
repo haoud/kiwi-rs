@@ -26,6 +26,8 @@ pub use descriptor::handle;
 pub use handler::{Handler, IrqStatus};
 pub use line::{Error, Line, Registration, request};
 
+use crate::arch;
+
 /// A guard that disables IRQs for the duration of its lifetime and restores
 /// the previous state of IRQs when dropped.
 ///
@@ -99,13 +101,20 @@ pub unsafe fn enable() {
 /// Contrary to enabling IRQs, disabling them should be safe and should not
 /// cause any side effect that could lead to undefined behavior.
 pub fn disable() {
-    crate::arch::target::irq::disable();
+    arch::target::irq::disable();
 }
 
 /// Check if IRQs are enabled.
 #[must_use]
-pub fn enabled() -> State {
-    if crate::arch::target::irq::enabled() {
+pub fn enabled() -> bool {
+    arch::target::irq::enabled()
+}
+
+/// Get the current state of IRQs, either enabled or disabled. The returned
+/// state can be used to restore the state of IRQs later using [`restore()`].
+#[must_use]
+pub fn save() -> State {
+    if enabled() {
         State::Enabled
     } else {
         State::Disabled
@@ -116,7 +125,7 @@ pub fn enabled() -> State {
 /// used to restore the state of IRQs later using [`restore()`].
 #[must_use]
 pub fn save_and_disable() -> State {
-    let state = enabled();
+    let state = save();
     disable();
     state
 }

@@ -15,10 +15,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use kernel::{
-    arch::{
-        irq::{self, State},
-        smp,
-    },
+    arch::{irq, smp},
     config,
     test::wait,
     time::{duration::Duration, timer},
@@ -56,22 +53,22 @@ fn cpu_identifier_is_consistent() {
 
 #[ktest]
 fn interrupts_are_enabled_in_kernel_threads() {
-    assert_eq!(irq::enabled(), State::Enabled);
+    assert!(irq::enabled());
 }
 
 #[ktest]
 fn irq_guard_disables_and_restores_interrupts() {
     {
         let _outer = irq::IrqGuard::new();
-        assert_eq!(irq::enabled(), State::Disabled);
+        assert!(!irq::enabled());
         {
             let _inner = irq::IrqGuard::new();
-            assert_eq!(irq::enabled(), State::Disabled);
+            assert!(!irq::enabled());
         }
         // Dropping a nested guard must not enable the interrupts again.
-        assert_eq!(irq::enabled(), State::Disabled);
+        assert!(!irq::enabled());
     }
-    assert_eq!(irq::enabled(), State::Enabled);
+    assert!(irq::enabled());
 }
 
 /// A value that must be aligned on 16 bytes, like `u128` on `x86_64`.

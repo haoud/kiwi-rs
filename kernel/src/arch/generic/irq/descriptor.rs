@@ -81,7 +81,7 @@ impl Default for IrqDescriptor {
 }
 
 /// The descriptor of each line.
-static DESCS: [Spinlock<IrqDescriptor>; Line::MAX] =
+static DESCRIPTORS: [Spinlock<IrqDescriptor>; Line::MAX] =
     [const { Spinlock::new(IrqDescriptor::new()) }; Line::MAX];
 
 /// Returns the descriptor of `line`.
@@ -92,7 +92,7 @@ static DESCS: [Spinlock<IrqDescriptor>; Line::MAX] =
 #[must_use]
 pub fn get(line: Line) -> &'static Spinlock<IrqDescriptor> {
     let index = line.index().expect("interrupt line beyond Line::MAX");
-    &DESCS[index]
+    &DESCRIPTORS[index]
 }
 
 /// Calls the handler of the line `line`, for an interrupt received by the
@@ -114,9 +114,11 @@ pub fn handle(line: Line, context: &Context) {
         .handler
         .as_ref()
         .map(|handler| handler.call(context));
+
     if status == Some(IrqStatus::Handled) {
         return;
     }
+
     if let Some(report) = descriptor.unclaimed.record() {
         let number = line.number();
         if status.is_some() {
@@ -132,7 +134,7 @@ mod tests {
     use crate::{
         arch::{
             irq::{self, Context, Handler, IrqStatus, Line},
-            target::irq::Frame,
+            target::irq::InterruptFrame,
         },
         test::ktest,
     };
@@ -144,7 +146,7 @@ mod tests {
 
     #[ktest]
     fn unclaimed_interrupts_are_counted() {
-        let frame = Frame::default();
+        let frame = InterruptFrame::default();
         let context = Context::new(Some(UNUSED_LINE), &frame);
         let registration =
             irq::request(UNUSED_LINE, Handler::function(|_| IrqStatus::NotHandled)).unwrap();

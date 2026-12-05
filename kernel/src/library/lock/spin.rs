@@ -228,10 +228,7 @@ mod tests {
 
     use super::Spinlock;
     use crate::{
-        arch::{
-            irq::{self, State},
-            smp,
-        },
+        arch::{irq, smp},
         scheduler,
         test::wait,
         time::duration::Duration,
@@ -291,16 +288,16 @@ mod tests {
         let lock = Spinlock::new(());
         {
             let _guard = lock.lock();
-            assert_eq!(irq::enabled(), State::Disabled);
+            assert!(!irq::enabled());
         }
-        assert_eq!(irq::enabled(), State::Enabled);
-        assert_eq!(lock.with_lock(|()| irq::enabled()), State::Disabled);
-        assert_eq!(irq::enabled(), State::Enabled);
+        assert!(irq::enabled());
+        assert!(!lock.with_lock(|()| irq::enabled()));
+        assert!(irq::enabled());
         {
             let _guard = lock.try_lock().unwrap();
-            assert_eq!(irq::enabled(), State::Disabled);
+            assert!(!irq::enabled());
         }
-        assert_eq!(irq::enabled(), State::Enabled);
+        assert!(irq::enabled());
     }
 
     #[ktest]
@@ -311,7 +308,7 @@ mod tests {
         let state = irq::enabled();
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
-        assert_eq!(state, State::Disabled, "The lock enabled the interrupts");
+        assert!(!state, "The lock enabled the interrupts");
     }
 
     #[ktest]
@@ -322,9 +319,9 @@ mod tests {
         let guard_a = a.lock();
         let guard_b = b.lock();
         drop(guard_b);
-        assert_eq!(irq::enabled(), State::Disabled);
+        assert!(!irq::enabled());
         drop(guard_a);
-        assert_eq!(irq::enabled(), State::Enabled);
+        assert!(irq::enabled());
     }
 
     #[ktest]
@@ -336,7 +333,7 @@ mod tests {
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
         assert!(lock.try_lock().is_none());
-        assert_eq!(irq::enabled(), State::Enabled);
+        assert!(irq::enabled());
         drop(guard);
     }
 
@@ -349,7 +346,7 @@ mod tests {
         unsafe { lock.force_unlock() };
         // As documented, the interrupt state saved by the forgotten guard is
         // not restored: the caller must enable the interrupts again.
-        assert_eq!(irq::enabled(), State::Disabled);
+        assert!(!irq::enabled());
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
         assert!(lock.try_lock().is_some());

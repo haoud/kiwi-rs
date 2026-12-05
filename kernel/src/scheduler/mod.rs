@@ -4,7 +4,7 @@ use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use macros::{init, per_cpu};
 
 use crate::{
-    arch::{self, irq::State, thread::KernelThreadStart},
+    arch::{self, thread::KernelThreadStart},
     future::{self, executor::ThreadAction},
     library::lock::spin::Spinlock,
     scheduler::task::{Task, TaskState, ThreadFn},
@@ -293,7 +293,7 @@ pub fn need_reschedule() -> bool {
 /// the caller is in a critical section or has disabled interrupts for some
 /// other reason that can make a context switch unsafe.
 pub fn schedule() {
-    assert!(arch::irq::enabled() == State::Enabled);
+    assert!(arch::irq::enabled());
     set_need_reschedule(true);
     load::idle_wait();
 }
@@ -395,7 +395,7 @@ fn run_thread(thread: &Arc<Task>) {
 /// This function panics if there is no scheduler policy set, which indicates
 /// that the scheduler has not been properly initialized or configured.
 pub fn run() -> ! {
-    assert!(arch::irq::enabled() == State::Enabled);
+    assert!(arch::irq::enabled());
 
     loop {
         let next = get_runnable_task();

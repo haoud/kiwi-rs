@@ -46,7 +46,7 @@ impl Instant {
         if *self >= earlier {
             *self - earlier
         } else {
-            Duration::none()
+            Duration::ZERO
         }
     }
 }

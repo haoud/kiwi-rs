@@ -21,8 +21,9 @@ pub mod vector;
 pub use chip::{activate_line, check_line, deactivate_line};
 pub use vector::Vector;
 
-/// The saved state of the code interrupted by an interrupt.
-pub use crate::arch::x86_64::cpu::InterruptFrame as Frame;
+/// The saved state of the code interrupted by an interrupt, re-exported here
+/// so that the arch-neutral code can name it through `arch::target::irq`.
+pub use x86_64::cpu::InterruptFrame;
 
 /// Wait for the next IRQ by halting the CPU until an interrupt is received.
 ///
@@ -66,13 +67,13 @@ pub fn end_of_interrupt() {
 /// next one to run when the interrupted code resumes).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub const fn instruction_pointer(frame: &Frame) -> usize {
+pub const fn instruction_pointer(frame: &InterruptFrame) -> usize {
     frame.rip.0 as usize
 }
 
 /// Returns whether the code interrupted by an interrupt ran in user mode.
 #[must_use]
-pub const fn from_user(frame: &Frame) -> bool {
+pub const fn from_user(frame: &InterruptFrame) -> bool {
     frame.cs.0 & 0b11 == Privilege::User as u64
 }
 
@@ -111,7 +112,7 @@ static UNEXPECTED: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
 /// was even requested again, its new handler is called once for nothing,
 /// which a handler must tolerate (it returns [`irq::IrqStatus::NotHandled`]).
 #[must_use]
-pub fn dispatch(vector: Vector, frame: &Frame) -> TrapExit {
+pub fn dispatch(vector: Vector, frame: &InterruptFrame) -> TrapExit {
     let number = vector.as_u8();
     let context = if vector == Vector::TIMER {
         let context = Context::new(None, frame);

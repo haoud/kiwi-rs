@@ -454,12 +454,12 @@ fn interrupt_handlers_can_allocate() {
 fn allocating_keeps_the_interrupt_state() {
     for size in [32, 2048, 8192] {
         drop(Block::new(size, 8));
-        assert_eq!(irq::enabled(), irq::State::Enabled);
+        assert!(irq::enabled());
         irq::without(|| {
             drop(Block::new(size, 8));
-            assert_eq!(irq::enabled(), irq::State::Disabled);
+            assert!(!irq::enabled());
         });
-        assert_eq!(irq::enabled(), irq::State::Enabled);
+        assert!(irq::enabled());
     }
 }
 

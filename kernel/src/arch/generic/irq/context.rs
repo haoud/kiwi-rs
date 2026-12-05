@@ -1,7 +1,7 @@
 //! The context of an interrupt, given to its handler.
 use core::cell::Cell;
 
-use crate::arch::{self, target::irq::Frame};
+use crate::arch::{self, target::irq::InterruptFrame};
 
 use super::Line;
 
@@ -10,7 +10,7 @@ use super::Line;
 #[derive(Debug)]
 pub struct Context<'a> {
     line: Option<Line>,
-    frame: &'a Frame,
+    frame: &'a InterruptFrame,
     acknowledged: Cell<bool>,
 }
 
@@ -19,7 +19,7 @@ impl<'a> Context<'a> {
     /// interrupt of the CPU itself, such as its timer), which interrupted the
     /// code whose state is saved in `frame`.
     #[must_use]
-    pub const fn new(line: Option<Line>, frame: &'a Frame) -> Self {
+    pub const fn new(line: Option<Line>, frame: &'a InterruptFrame) -> Self {
         Self {
             line,
             frame,
