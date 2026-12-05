@@ -182,7 +182,9 @@ impl<T, S: Storage<T>> Spsc<T, S> {
     /// Returns the handle of the producer, or `None` if it already exists.
     #[inline]
     pub fn producer(&self) -> Option<Producer<'_, T, S>> {
-        self.producer.claim().then_some(Producer {
+        // The handle must only be built if the claim succeeded: dropping a
+        // handle releases its side, even if another handle holds it.
+        self.producer.claim().then(|| Producer {
             queue: self,
             _not_sync: PhantomData,
         })
@@ -191,7 +193,9 @@ impl<T, S: Storage<T>> Spsc<T, S> {
     /// Returns the handle of the consumer, or `None` if it already exists.
     #[inline]
     pub fn consumer(&self) -> Option<Consumer<'_, T, S>> {
-        self.consumer.claim().then_some(Consumer {
+        // The handle must only be built if the claim succeeded: dropping a
+        // handle releases its side, even if another handle holds it.
+        self.consumer.claim().then(|| Consumer {
             queue: self,
             _not_sync: PhantomData,
         })
@@ -509,6 +513,19 @@ mod tests {
         assert!(queue.producer().is_some());
         drop(consumer);
         assert!(queue.consumer().is_some());
+    }
+
+    #[test]
+    fn failed_claims_do_not_release_the_handle() {
+        let queue = ArraySpsc::<u32, 4>::new();
+        let _producer = queue.producer().unwrap();
+        let _consumer = queue.consumer().unwrap();
+        // A failed claim must not release the handle held by someone else:
+        // otherwise the next claim would succeed and create a second handle.
+        for _ in 0..3 {
+            assert!(queue.producer().is_none());
+            assert!(queue.consumer().is_none());
+        }
     }
 
     #[test]
