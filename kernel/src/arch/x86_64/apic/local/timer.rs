@@ -3,16 +3,17 @@ use core::cell::Cell;
 use macros::{init, per_cpu};
 
 use crate::{
-    arch::x86_64::{
-        self,
-        apic::{self, local::Register},
+    arch::{
+        irq::Context,
+        x86_64::{
+            self,
+            apic::{self, local::Register},
+            irq::Vector,
+        },
     },
     config, scheduler,
     time::{self, TimerFrequency, duration::Duration},
 };
-
-/// The base IRQ vector for the Local APIC timer.
-pub const IRQ_VECTOR: u8 = 32;
 
 /// The frequency of the Local APIC timer in Hz
 #[per_cpu]
@@ -21,9 +22,8 @@ static FREQUENCY: Cell<u32> = Cell::new(0);
 /// Calibrate the Local APIC timer.
 ///
 /// This function will measure the frequency of the Local APIC timer by using the
-/// PIT as a reference. It will then compute the initial count value for the
-/// Local APIC timer to achieve a desired timer frequency, and store it in the
-/// [`INITIAL_COUNT`] variable for later use by the [`setup`] function.
+/// PIT as a reference, and store it for [`schedule_periodic_timer`], which
+/// computes the initial count of the timer from it.
 ///
 /// # Safety
 /// This function should only be called once per core during the initialization
@@ -62,7 +62,7 @@ pub fn schedule_periodic_timer() {
     // been properly initialized.
     unsafe {
         let counter = frequency_to_counter(config::TIMER_HZ);
-        apic::local::write_register(Register::LVT_TIMER, u32::from(IRQ_VECTOR) | 0x20000);
+        apic::local::write_register(Register::LVT_TIMER, u32::from(Vector::TIMER) | 0x20000);
         apic::local::write_register(Register::DIVIDE_CONFIGURATION, 0b0011);
         apic::local::write_register(Register::INITIAL_COUNT, counter);
     }
@@ -113,8 +113,10 @@ fn read_current_count() -> u32 {
 /// Only the BSP increments the jiffies, but each CPU handles its own expired
 /// timers, so that the callback of a timer is executed on the CPU that
 /// registered it.
-pub fn handle_irq() {
-    apic::local::signal_eoi();
+pub(in crate::arch::x86_64) fn handle_irq(context: &Context) {
+    // The end of the interrupt is signaled first: the tests park the CPUs
+    // below until the end of the test, woken up by the next ticks.
+    context.acknowledge_irq();
     // The tests running alone park the other CPUs here, and may ask another
     // CPU to count the jiffies while the bootstrap processor is parked.
     #[cfg(any(test, feature = "testing"))]

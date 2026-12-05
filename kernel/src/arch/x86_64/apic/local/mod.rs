@@ -1,33 +1,31 @@
 use macros::init;
 
-use crate::arch::addr::{Kernel, Virtual};
+use crate::arch::{
+    addr::{Kernel, Virtual},
+    x86_64::irq::Vector,
+};
 
 pub mod timer;
 
 /// The virtual base address of the local APIC registers.
-pub const LAPIC_BASE: Virtual<Kernel> = Virtual::<Kernel>::new(0xFFFF_8000_FEE0_0000);
+const LAPIC_BASE: Virtual<Kernel> = Virtual::<Kernel>::new(0xFFFF_8000_FEE0_0000);
 
 /// A local APIC register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-pub struct Register(usize);
+struct Register(usize);
 
 impl Register {
-    pub const END_OF_INTERRUPT: Register = Register(0xB0);
-    pub const SPURIOUS_INTERRUPT_VECTOR: Register = Register(0xF0);
-    pub const INTERRUPT_COMMAND0: Register = Register(0x300);
-    pub const INTERRUPT_COMMAND1: Register = Register(0x310);
+    const END_OF_INTERRUPT: Register = Register(0xB0);
+    const SPURIOUS_INTERRUPT_VECTOR: Register = Register(0xF0);
+    const INTERRUPT_COMMAND0: Register = Register(0x300);
+    const INTERRUPT_COMMAND1: Register = Register(0x310);
 
-    pub const LVT_TIMER: Register = Register(0x320);
-    pub const LVT_THERMAL_SENSOR: Register = Register(0x330);
-    pub const LVT_PERFORMANCE_MONITORING_COUNTERS: Register = Register(0x340);
-    pub const LVT_LINT0: Register = Register(0x350);
-    pub const LVT_LINT1: Register = Register(0x360);
-    pub const LVT_ERROR: Register = Register(0x370);
+    const LVT_TIMER: Register = Register(0x320);
 
-    pub const INITIAL_COUNT: Register = Register(0x380);
-    pub const CURRENT_COUNT: Register = Register(0x390);
-    pub const DIVIDE_CONFIGURATION: Register = Register(0x3E0);
+    const INITIAL_COUNT: Register = Register(0x380);
+    const CURRENT_COUNT: Register = Register(0x390);
+    const DIVIDE_CONFIGURATION: Register = Register(0x3E0);
 }
 
 /// An inter-processor interrupt (IPI) destination.
@@ -84,8 +82,11 @@ impl From<IpiPriority> for u32 {
 #[init]
 pub unsafe fn setup() {
     // Enable the LAPIC by setting the spurious interrupt vector register's
-    // 8th bit to 1, and setting the vector to 0xFF.
-    write_register(Register::SPURIOUS_INTERRUPT_VECTOR, 0x1FF);
+    // 8th bit to 1, and setting the spurious vector.
+    write_register(
+        Register::SPURIOUS_INTERRUPT_VECTOR,
+        0x100 | u32::from(Vector::SPURIOUS),
+    );
 }
 
 /// Send an Inter-Processor Interrupt (IPI) to the given destination with the
@@ -94,7 +95,7 @@ pub unsafe fn setup() {
 /// An IPI is a special type of interrupt that can be sent from one core to
 /// another core(s), and is used for various purposes such as inter-core
 /// communication, scheduling, and synchronization.
-pub fn send_ipi(dst: IpiDestination, priority: IpiPriority, vector: u8) {
+pub fn send_ipi(dst: IpiDestination, priority: IpiPriority, vector: Vector) {
     let cmd = match dst {
         IpiDestination::Current => (0, u32::from(vector) | (u32::from(priority) << 8) | 1 << 18),
         IpiDestination::Others => (0, u32::from(vector) | (u32::from(priority) << 8) | 3 << 18),
@@ -150,7 +151,7 @@ pub fn signal_eoi() {
 /// behavior or memory unsafety. The caller must ensure that writing to the
 /// given register is valid and will not cause any undefined behavior or
 /// memory unsafety in the current context.
-pub unsafe fn write_register(register: Register, value: u32) {
+unsafe fn write_register(register: Register, value: u32) {
     LAPIC_BASE
         .as_mut_ptr::<u32>()
         .byte_add(register.0)
@@ -167,7 +168,7 @@ pub unsafe fn write_register(register: Register, value: u32) {
 /// given register is valid and will not cause any undefined behavior or
 /// memory unsafety in the current context.
 #[must_use]
-pub unsafe fn read_register(register: Register) -> u32 {
+unsafe fn read_register(register: Register) -> u32 {
     LAPIC_BASE
         .as_ptr::<u32>()
         .byte_add(register.0)

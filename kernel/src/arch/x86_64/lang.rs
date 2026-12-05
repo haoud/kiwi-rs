@@ -4,6 +4,7 @@ use crate::arch::{
     self,
     x86_64::{
         apic::local::{self, IpiDestination, IpiPriority},
+        irq::Vector,
         trap::Exception,
     },
 };
@@ -56,7 +57,7 @@ pub fn panic(info: &core::panic::PanicInfo) -> ! {
         local::send_ipi(
             IpiDestination::Others,
             IpiPriority::NMI,
-            Exception::NonMaskableInterrupt.vector(),
+            Vector::new(Exception::NonMaskableInterrupt.vector()),
         );
     }
 

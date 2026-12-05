@@ -12,7 +12,6 @@ use crate::{
         gdt,
         tss::InterruptStack,
     },
-    driver,
     library::lock::spin::Spinlock,
     scheduler::{self, task::TaskState},
 };
@@ -347,21 +346,10 @@ pub enum TrapExit {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn trap_handler(frame: &mut InterruptFrame) -> TrapExit {
     let vector = (frame.data & 0xFF) as u8;
-    match vector {
-        32 => {
-            x86_64::apic::local::timer::handle_irq();
-            TrapExit::Scheduler
-        }
-        driver::keyboard::ps2::IRQ_VECTOR => {
-            driver::keyboard::ps2::handle_irq();
-            x86_64::apic::local::signal_eoi();
-            TrapExit::Scheduler
-        }
-        vector if vector < Exception::VECTORS => exception(vector, frame),
-        _ => {
-            log::warn!("Unknown interrupt: {}", vector);
-            TrapExit::Scheduler
-        }
+    if vector < Exception::VECTORS {
+        exception(vector, frame)
+    } else {
+        x86_64::irq::dispatch(x86_64::irq::Vector::new(vector), frame)
     }
 }
 

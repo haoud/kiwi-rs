@@ -1,3 +1,31 @@
+//! The interrupts: enabling and disabling them on the current CPU, and the
+//! interrupt lines of the devices, with their handlers.
+//!
+//! The handling of the interrupt lines is split in two layers, like in Linux
+//! (`kernel/irq/` and the `irq_chip` of each interrupt controller):
+//!
+//! - This module is arch-neutral: it keeps the handler of each line
+//!   ([`descriptor`]), registers and unregisters it ([`request`],
+//!   [`Registration`]), and calls it ([`handle`]).
+//! - The architecture receives the interrupts, finds their line and calls
+//!   [`handle`]. Like the other modules of `arch`, this module calls the
+//!   functions of the architecture in `arch::target::irq`, which are listed
+//!   in `docs/interrupts.md`: `check_line`, `activate_line` and
+//!   `deactivate_line` for the lines, `end_of_interrupt`, and
+//!   `instruction_pointer` and `from_user` for the state of the interrupted
+//!   code (`Frame`).
+//!
+//! See `docs/interrupts.md`.
+pub mod context;
+pub mod descriptor;
+pub mod handler;
+pub mod line;
+
+pub use context::Context;
+pub use descriptor::handle;
+pub use handler::{Handler, IrqStatus};
+pub use line::{Error, Line, Registration, request};
+
 /// A guard that disables IRQs for the duration of its lifetime and restores
 /// the previous state of IRQs when dropped.
 ///

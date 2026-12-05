@@ -6,17 +6,16 @@ use bitflags::bitflags;
 use pc_keyboard::{ScancodeSet, ScancodeSet1};
 
 use crate::{
-    arch::x86_64::{
-        apic,
-        io::{InlinePort, Poll, PollResult, ReadWrite, Timeout},
+    arch::{
+        irq::{self, Handler, IrqStatus, Line},
+        x86_64::io::{InlinePort, Poll, PollResult, ReadWrite, Timeout},
     },
     driver::keyboard,
     library::lock::spin::Spinlock,
 };
 
-/// The interrupt vector of the keyboard: the ISA IRQ 1, routed through the
-/// I/O APIC.
-pub const IRQ_VECTOR: u8 = apic::io::IRQ_BASE + 1;
+/// The interrupt line of the keyboard: the ISA IRQ 1.
+pub const IRQ_LINE: Line = Line::new(1);
 
 /// The data port of the controller, used to exchange bytes with the device
 /// and to read or write the configuration byte.
@@ -148,6 +147,9 @@ pub enum Error {
 
     /// The keyboard did not acknowledge a command.
     NoAck(DeviceCommand),
+
+    /// The handler of the keyboard interrupt could not be registered.
+    Interrupt(irq::Error),
 }
 
 /// The decoder of the scancodes received from the keyboard.
@@ -162,7 +164,7 @@ static DECODER: Spinlock<ScancodeSet1> = Spinlock::new(ScancodeSet1::new());
 ///
 /// # Safety
 /// This function must be called only once, after the I/O APIC has been set
-/// up, and the keyboard interrupt must be handled by calling [`handle_irq`].
+/// up.
 pub unsafe fn setup() -> Result<(), Error> {
     // Disable the devices while the controller is configured, so that they
     // do not send any data in the meantime, and discard any pending byte.
@@ -206,7 +208,10 @@ pub unsafe fn setup() -> Result<(), Error> {
     // Writing the configuration byte read while the port was disabled would
     // disable the port again: clear the corresponding bit.
     write_config((config - Config::PORT1_CLOCK_DISABLED) | Config::PORT1_IRQ)?;
-    apic::io::enable_irq(IRQ_VECTOR);
+    // The keyboard is never removed: its handler is never unregistered.
+    irq::request(IRQ_LINE, Handler::function(handle_irq))
+        .map_err(Error::Interrupt)?
+        .never_unloaded();
 
     // The interrupt is edge-triggered: if a byte arrived before the interrupt
     // was enabled, the interrupt line is already raised and no edge will be
@@ -218,11 +223,12 @@ pub unsafe fn setup() -> Result<(), Error> {
 
 /// Handles the keyboard interrupt: reads the byte sent by the keyboard,
 /// decodes it and pushes the resulting key event, if any, into the keyboard
-/// event queue. The caller is responsible for acknowledging the interrupt.
-pub fn handle_irq() {
+/// event queue.
+fn handle_irq(_: &irq::Context) -> IrqStatus {
+    // If the output buffer is empty, the interrupt was not caused by the
+    // keyboard and we can return early.
     if !read_status().contains(Status::OUTPUT_FULL) {
-        // Spurious interrupt: there is nothing to read.
-        return;
+        return IrqStatus::NotHandled;
     }
 
     // SAFETY: The output buffer is full, so reading the data port only
@@ -230,18 +236,18 @@ pub fn handle_irq() {
     let byte = unsafe { DATA.read() };
     let event = DECODER.lock().advance_state(byte);
     match event {
-        Ok(Some(event)) => keyboard::push_event(event),
         // The byte is a prefix of a scancode made of several bytes (e.g. the
         // `0xE0` prefix of the extended keys): wait for the next bytes.
         Ok(None) => {}
-        // Acknowledgements and unknown keys are not key events.
+        Ok(Some(event)) => keyboard::push_event(event),
         Err(error) => log::debug!("PS/2: ignoring byte {byte:#04x} ({error:?})"),
     }
+    IrqStatus::Handled
 }
 
 /// Resets the computer by pulsing the reset line of the CPU, which is
-/// connected to the controller on PC compatible hardware. Returns only if the
-/// controller did not reset the computer.
+/// connected to the controller on PC compatible hardware. Returns only
+/// if the controller did not reset the computer.
 pub fn pulse_reset_line() {
     _ = send_command(Command::PulseReset);
 }

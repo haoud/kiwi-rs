@@ -1,152 +1,176 @@
-use core::sync::atomic::{AtomicU8, Ordering};
+//! The I/O APIC, which routes the interrupt lines of the devices to the
+//! vectors of the CPUs.
+//!
+//! Its registers are accessed in two steps (select the register, then read or
+//! write it), so two CPUs must never access them at the same time: the
+//! I/O APIC is only reachable through the lock of [`IO_APIC`].
+use macros::init;
 
-use crate::arch::addr::{Kernel, Virtual};
+use crate::{
+    arch::{
+        addr::{Kernel, Virtual},
+        x86_64::irq::{Vector, chip::Pin},
+    },
+    library::lock::spin::Spinlock,
+};
 
-/// The base address of the IOAPIC MMIO
-pub const MMIO_BASE: Virtual<Kernel> = Virtual::<Kernel>::new(0xFFFF_8000_FEC0_0000);
+/// The base address of the registers of the I/O APIC, in the direct mapping
+/// of the physical memory.
+///
+/// TODO: Read the address of the I/O APICs from the ACPI tables (MADT).
+const MMIO_BASE: Virtual<Kernel> = Virtual::<Kernel>::new(0xFFFF_8000_FEC0_0000);
 
-/// The base IRQ number for the IOAPIC
-pub const IRQ_BASE: u8 = 32;
+/// The offset of the window register (IOWIN), through which the register
+/// selected in IOREGSEL (at offset 0) is read or written.
+const WINDOW_OFFSET: usize = 0x10;
 
-/// A register in the IOAPIC
+/// The mask bit of a redirection entry.
+const MASKED: u32 = 1 << 16;
+
+/// The I/O APIC of the machine.
+pub static IO_APIC: Spinlock<IoApic> = Spinlock::new(
+    // SAFETY: The registers of the I/O APIC are at this address on the PCs
+    // emulated by QEMU, and `IO_APIC` is the only owner of the I/O APIC.
+    unsafe { IoApic::new(MMIO_BASE) },
+);
+
+/// A register of the I/O APIC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Register(u32);
+struct Register(u32);
 
 impl Register {
-    pub const ID: Register = Register(0x00);
-    pub const VERSION: Register = Register(0x01);
-    pub const ARBITRATION_ID: Register = Register(0x02);
-    pub const REDIRECTION_TABLE_BASE: Register = Register(0x10);
+    const VERSION: Register = Register(0x01);
+    const REDIRECTION_TABLE_BASE: Register = Register(0x10);
 
-    /// Compute the register address for the given redirection entry.
-    /// The result will always be used to read the low 32 bits of the entry.
-    #[must_use]
-    pub const fn redirection_low(n: u8) -> Register {
-        Register(Self::REDIRECTION_TABLE_BASE.0 + (n as u32) * 2)
+    /// The register of the low 32 bits of the redirection entry of `pin`.
+    const fn redirection_low(pin: u8) -> Register {
+        Register(Self::REDIRECTION_TABLE_BASE.0 + (pin as u32) * 2)
     }
 
-    /// Compute the register address for the given redirection entry.
-    /// The result will always be used to read the high 32 bits of the entry.
-    #[must_use]
-    pub const fn redirection_high(n: u8) -> Register {
-        Register(Self::REDIRECTION_TABLE_BASE.0 + (n as u32) * 2 + 1)
+    /// The register of the high 32 bits of the redirection entry of `pin`.
+    const fn redirection_high(pin: u8) -> Register {
+        Register(Self::REDIRECTION_TABLE_BASE.0 + (pin as u32) * 2 + 1)
     }
 }
 
-/// The number of IRQs in the IOAPIC. It is written once by the BSP during the
-/// initialization of the kernel, before the other CPUs start.
-pub static IRQ_COUNT: AtomicU8 = AtomicU8::new(0);
+/// An I/O APIC. Its registers are only accessed through `&mut self`, so the
+/// lock that owns it is always taken before.
+#[derive(Debug)]
+pub struct IoApic {
+    base: Virtual<Kernel>,
+    pins: u16,
+}
 
-/// Setup the I/O APIC and disable all interrupts until they are explicitly
-/// enabled.
+impl IoApic {
+    /// Creates the I/O APIC whose registers are at `base`. It has no pin
+    /// until [`IoApic::init`] is called.
+    ///
+    /// # Safety
+    /// The registers of an I/O APIC must be mapped at `base`, and nothing
+    /// else may access them.
+    #[must_use]
+    pub const unsafe fn new(base: Virtual<Kernel>) -> Self {
+        Self { base, pins: 0 }
+    }
+
+    /// Reads the number of pins of the I/O APIC and masks all of them, until
+    /// they are routed with [`IoApic::route`].
+    pub fn init(&mut self) {
+        // The maximum redirection entry is a byte: there are at most 256 pins.
+        let max_entry = self.read(Register::VERSION).to_le_bytes()[2];
+        self.pins = u16::from(max_entry) + 1;
+
+        log::debug!("IOAPIC: {} pins found", self.pins);
+        for pin in 0..=max_entry {
+            self.write_entry(pin, MASKED);
+        }
+    }
+
+    /// Returns the number of pins of the I/O APIC.
+    #[must_use]
+    pub const fn pins(&self) -> u16 {
+        self.pins
+    }
+
+    /// Routes `pin` to `vector` on the bootstrap processor and unmasks it.
+    /// The interrupt is edge-triggered and active high, as the ISA
+    /// interrupts.
+    ///
+    /// TODO: Use the trigger mode and the polarity given by the interrupt
+    /// source overrides of the ACPI tables, needed by the PCI interrupts.
+    pub fn route(&mut self, pin: Pin, vector: Vector) {
+        log::debug!("IOAPIC: routing pin {} to vector {vector}", pin.as_u8());
+        self.write_entry(pin.as_u8(), u32::from(vector));
+    }
+
+    /// Masks `pin`: its interrupts are no longer delivered.
+    pub fn mask(&mut self, pin: Pin) {
+        self.write_entry(pin.as_u8(), MASKED);
+    }
+
+    /// Writes the redirection entry of `pin`, with the bootstrap processor
+    /// (local APIC 0) as destination.
+    ///
+    /// # Panics
+    /// Panics if the pin does not exist. A [`Pin`] is checked when it is
+    /// created from a line, so this is a bug: ignoring it would leave the
+    /// line masked while its handler is registered.
+    fn write_entry(&mut self, pin: u8, low: u32) {
+        assert!(
+            u16::from(pin) < self.pins,
+            "IOAPIC: pin {pin} does not exist"
+        );
+        self.write(Register::redirection_high(pin), 0);
+        self.write(Register::redirection_low(pin), low);
+    }
+
+    /// Writes `value` to the register `register`.
+    fn write(&mut self, register: Register, value: u32) {
+        // SAFETY: The registers of the I/O APIC are mapped at `base` (see
+        // `new`), and `&mut self` guarantees that no one else selects a
+        // register meanwhile.
+        unsafe {
+            self.base.as_mut_ptr::<u32>().write_volatile(register.0);
+            self.base
+                .as_mut_ptr::<u32>()
+                .byte_add(WINDOW_OFFSET)
+                .write_volatile(value);
+        }
+    }
+
+    /// Reads the register `register`.
+    fn read(&mut self, register: Register) -> u32 {
+        // SAFETY: See `write`.
+        unsafe {
+            self.base.as_mut_ptr::<u32>().write_volatile(register.0);
+            self.base
+                .as_ptr::<u32>()
+                .byte_add(WINDOW_OFFSET)
+                .read_volatile()
+        }
+    }
+}
+
+/// Sets up the I/O APIC: all its pins are masked.
 ///
 /// # Safety
-/// This function must only be called once during the kernel initialization,
-/// and the caller must ensure that the APIC and the LAPIC are properly
-/// initialized and mapped before calling this function.
+/// The I/O APIC must be mapped, and this function must be called once, by
+/// the bootstrap processor, before any interrupt line is requested.
+#[init]
 pub unsafe fn setup() {
-    let irq_count = (read_register(Register::VERSION) >> 16) + 1;
-    IRQ_COUNT.store((irq_count & 0xFF) as u8, Ordering::Relaxed);
+    IO_APIC.lock().init();
+}
 
-    log::debug!(
-        "IOAPIC: {} entries found",
-        IRQ_COUNT.load(Ordering::Relaxed)
-    );
+#[cfg(test)]
+mod tests {
+    use crate::test::ktest;
 
-    // Disable all interrupts
-    for i in 0..IRQ_COUNT.load(Ordering::Relaxed) {
-        write_register(Register::redirection_high(i), 0);
-        write_register(Register::redirection_low(i), 1 << 16);
+    use super::IO_APIC;
+
+    #[ktest]
+    fn io_apic_has_the_isa_pins() {
+        // The I/O APIC of the PCs has at least 16 pins, for the ISA
+        // interrupts, and 24 on QEMU.
+        assert!(IO_APIC.lock().pins() >= 16);
     }
-}
-
-/// Enable an IRQ in the IOAPIC, identified by its vector.
-///
-/// If the IRQ is not handled by the IOAPIC, this function will log a warning
-/// and return without enabling the IRQ.
-///
-/// # Safety
-/// This function is unsafe because enabling an IRQ can cause undefined
-/// behavior if the IOAPIC is not properly initialized and mapped, or if
-/// the IDT handler is misconfigured. The caller must ensure that enabling
-/// the IRQ is safe and will not cause undefined behavior.
-pub unsafe fn enable_irq(vector: u8) {
-    if !own_irq(vector) {
-        log::warn!("IOAPIC: Trying to enable IRQ {vector} not owned by the IOAPIC");
-        return;
-    }
-
-    let irq = vector - IRQ_BASE;
-    log::debug!("IOAPIC: Enabling IRQ {irq} with vector {vector}");
-
-    // Enable the IRQ by setting the vector and unmasking it
-    write_register(Register::redirection_high(irq), 0);
-    write_register(Register::redirection_low(irq), u32::from(vector));
-}
-
-/// Disable an IRQ in the IOAPIC, identified by its vector.
-///
-/// If the IRQ is not handled by the IOAPIC, this function will log a warning
-/// and return without disabling the IRQ.
-///
-/// # Safety
-/// This function is unsafe because disabling an IRQ can cause undefined
-/// behavior if the IOAPIC is not properly initialized and mapped. The caller
-/// must ensure that disabling the IRQ is safe and will not cause undefined
-/// behavior.
-pub unsafe fn disable_irq(vector: u8) {
-    if !own_irq(vector) {
-        log::warn!("IOAPIC: Trying to disable IRQ {vector} not owned by the IOAPIC");
-        return;
-    }
-
-    // Disable the IRQ by masking it
-    let irq = vector - IRQ_BASE;
-    write_register(Register::redirection_high(irq), 0);
-    write_register(Register::redirection_low(irq), 1 << 16);
-}
-
-/// Check if an interrupt is owned by the I/O APIC.
-///
-/// If the I/O APIC is not initialized, the behavior of this function
-/// is undefined.
-#[must_use]
-pub fn own_irq(vector: u8) -> bool {
-    (IRQ_BASE..IRQ_BASE + IRQ_COUNT.load(Ordering::Relaxed)).contains(&vector)
-}
-
-/// Write a value to a register in the I/O APIC.
-///
-/// # Safety
-/// This function is unsafe because it writes to a memory-mapped I/O register
-/// that controls the I/O APIC.  This could cause unexpected side effects
-/// depending on the register being written to, and could lead to undefined
-/// behavior or memory unsafety. The caller must ensure that writing to the
-/// given register is valid and will not cause any undefined behavior or
-/// memory unsafety in the current context.
-pub unsafe fn write_register(reg: Register, value: u32) {
-    // Tell IOREGSEL what register we want to write to
-    // Then write the value to IOWIN
-    MMIO_BASE.as_mut_ptr::<u32>().write_volatile(reg.0);
-    MMIO_BASE
-        .as_mut_ptr::<u32>()
-        .byte_add(0x10)
-        .write_volatile(value);
-}
-
-/// Read a register from an I/O APIC register.
-///
-/// # Safety
-/// This function is unsafe because it reads from a memory-mapped I/O register
-/// that controls the I/O APIC.  This could cause unexpected side effects
-/// depending on the register being read from, and could lead to undefined
-/// behavior or memory unsafety. The caller must ensure that reading from the
-/// given register is valid and will not cause any undefined behavior or
-/// memory unsafety in the current context.
-#[must_use]
-pub unsafe fn read_register(reg: Register) -> u32 {
-    // Tell IOREGSEL what register we want to read from
-    // Then read the value from IOWIN
-    MMIO_BASE.as_mut_ptr::<u32>().write_volatile(reg.0);
-    MMIO_BASE.as_ptr::<u32>().byte_add(0x10).read_volatile()
 }
