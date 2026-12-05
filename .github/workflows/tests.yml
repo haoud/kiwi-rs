@@ -51,7 +51,7 @@ jobs:
       - name: Check the formatting and the lints
         run: make lint
 
-      - name: Test the crates on the host (debug console)
+      - name: Test the crates on the host (debug console, ring buffers)
         run: make test-crates
 
       - name: Test the kernel (debug build)
