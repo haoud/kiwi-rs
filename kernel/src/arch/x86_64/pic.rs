@@ -2,8 +2,11 @@ use macros::init;
 
 use crate::arch::x86_64::io::{InlinePort, Write};
 
-/// The base IRQ number for the PICs
-pub const IRQ_BASE: u8 = 32;
+/// The first vector of the legacy PICs. The PICs are remapped to the 16 last
+/// vectors and all their interrupts are masked: only their spurious interrupts
+/// (IRQ 7 and 15) can still be received, on vectors that are never allocated
+/// to a device (see [`crate::arch::x86_64::irq::vector`]).
+pub const IRQ_BASE: u8 = 0xF0;
 
 static MASTER_PIC_CMD: InlinePort<0x20, u8, Write> = InlinePort::new();
 static MASTER_PIC_DATA: InlinePort<0x21, u8, Write> = InlinePort::new();

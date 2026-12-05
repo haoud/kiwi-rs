@@ -1,15 +1,16 @@
 #!/bin/sh
 set -eu
 
-# Builds and runs the tests of the debug console crate (`kernel/crates/console`)
-# on the host. This is what `make test-console` runs.
+# Builds and runs the tests of a crate of `kernel/crates` that does not depend
+# on the kernel (such as the debug console) on the host. This is what
+# `make test-console` runs.
 #
 # The output of Cargo and of the test harness is only displayed if the build or
 # a test fails: otherwise, a single summary line is written, in the style of
 # `qemu-test.sh`. In an interactive terminal, a spinner is drawn while the
 # tests are built and run (see `progress.sh`).
 #
-# Usage: test-console.sh [cargo test arguments...]
+# Usage: test-crate.sh <crate> [cargo test arguments...]
 #
 # The arguments are given to `cargo test` (e.g. a filter on the names of the
 # tests). The output level is chosen with `KIWI_TEST_OUTPUT`, like for the tests
@@ -28,6 +29,18 @@ require_commands realpath cargo awk
 ROOT=$(realpath "$(dirname "$0")/..")
 select_output_level
 
+if [ $# -eq 0 ]; then
+    echo "usage: test-crate.sh <crate> [cargo test arguments...]" 1>&2
+    exit 1
+fi
+CRATE=$1
+shift
+MANIFEST="kernel/crates/$CRATE/Cargo.toml"
+if [ ! -f "$ROOT/$MANIFEST" ]; then
+    echo "test-crate: no crate $CRATE ($MANIFEST)" 1>&2
+    exit 1
+fi
+
 # Runs Cargo with the given arguments, with the toolchain `TOOLCHAIN` if set.
 run_cargo() {
     if [ -n "${TOOLCHAIN:-}" ]; then
@@ -40,16 +53,16 @@ run_cargo() {
 # The whole output of Cargo is wanted: nothing to hide.
 if [ "$OUTPUT_LEVEL" = full ]; then
     cd "$ROOT"
-    run_cargo test --manifest-path kernel/crates/console/Cargo.toml "$@" || exit 1
+    run_cargo test --manifest-path "$MANIFEST" "$@" || exit 1
     exit 0
 fi
 
 if [ "$OUTPUT_LEVEL" = pretty ]; then
     PROGRESS_ENABLED=1
 fi
-PROGRESS_PREFIX="[console] "
+PROGRESS_PREFIX="[$CRATE] "
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/kiwi-test-console.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/kiwi-test-$CRATE.XXXXXX")
 cleanup() {
     progress_stop
     rm -rf "$WORK"
@@ -64,7 +77,7 @@ progress_text() {
 
 progress_start
 STATUS=0
-(cd "$ROOT" && run_cargo test -q --manifest-path kernel/crates/console/Cargo.toml "$@") \
+(cd "$ROOT" && run_cargo test -q --manifest-path "$MANIFEST" "$@") \
     > "$WORK/output.log" 2>&1 || STATUS=$?
 progress_stop
 
@@ -88,7 +101,7 @@ if [ "$STATUS" -ne 0 ]; then
     fail "FAILED, the tests could not be built or run"
 fi
 if [ "$PASSED" -eq 0 ]; then
-    echo "test-console: no test matched the filters" 1>&2
+    echo "test-$CRATE: no test matched the filters" 1>&2
     exit 0
 fi
-echo "test-console: all the $PASSED tests passed" 1>&2
+echo "test-$CRATE: all the $PASSED tests passed" 1>&2

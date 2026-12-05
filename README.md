@@ -90,7 +90,8 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
   own stacks, so that a kernel stack overflow is still reported.
 - A panic on one CPU stops all the other CPUs.
 - Interrupts through the Local APIC and the I/O APIC (the legacy PIC is
-  disabled).
+  disabled), with vectors allocated on demand and a handler per interrupt
+  line registered at run time (see [docs/interrupts.md](docs/interrupts.md)).
 
 **Memory**
 - A metadata table that tracks the state of every physical page.

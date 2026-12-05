@@ -1,5 +1,5 @@
 # A spinner on a single line of the standard error, shared by the test scripts
-# (`qemu-test.sh`, `test-kernel.sh` and `test-console.sh`). This file is
+# (`qemu-test.sh`, `test-kernel.sh` and `test-crate.sh`). This file is
 # sourced, not run.
 #
 # The script that sources it:

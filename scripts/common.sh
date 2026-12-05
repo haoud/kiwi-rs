@@ -1,5 +1,5 @@
 # Helpers shared by the test scripts (`qemu-test.sh`, `test-kernel.sh` and
-# `test-console.sh`). This file is sourced, not run, after `progress.sh`.
+# `test-crate.sh`). This file is sourced, not run, after `progress.sh`.
 #
 # The messages are prefixed by the name of the script that sources this file,
 # without its extension (e.g. `qemu-test:`).
