@@ -46,6 +46,19 @@ impl LocalWaker {
     pub fn clear_queued(&self) {
         self.queued.store(false, Ordering::Release);
     }
+
+    /// Marks the task as completed: this waker will never push its task into
+    /// the ready queue again, even if a clone of it is kept and woken up long
+    /// after the task has completed. This must be called by the executor once
+    /// the task has completed.
+    ///
+    /// Returns true if the identifier of the task may still be in the ready
+    /// queue, because the task was woken up during its last poll. The executor
+    /// then finds this stale identifier and ignores it.
+    #[must_use]
+    pub fn retire(&self) -> bool {
+        self.queued.swap(true, Ordering::AcqRel)
+    }
 }
 
 impl alloc::task::Wake for LocalWaker {
@@ -54,11 +67,13 @@ impl alloc::task::Wake for LocalWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        // The ready queue is locked with interrupts disabled, since a task can
-        // be woken up from an interrupt handler (e.g. a timer callback) while
-        // the executor of the same CPU is holding the lock.
+        // This can run in an interrupt handler (e.g. a timer callback), so it
+        // must never allocate: the `queued` flag ensures that the identifier
+        // is pushed at most once until the task is polled again, and never
+        // after the task has completed, which is what the executor relies on
+        // to reserve room for it in advance (see `LocalExecutor::push_ready`).
         if !self.queued.swap(true, Ordering::AcqRel) {
-            self.executor.ready_kernel_tasks.lock().push_back(self.id);
+            self.executor.push_ready(self.id);
         }
     }
 }

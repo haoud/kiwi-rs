@@ -53,6 +53,17 @@ impl LocalTask {
         let mut context = core::task::Context::from_waker(&waker);
         self.future.as_mut().poll(&mut context)
     }
+
+    /// Retires the waker of this completed task, so that it never queues the
+    /// task again (see [`LocalWaker::retire`]).
+    ///
+    /// Returns true if the identifier of the task may still be in the ready
+    /// queue of the executor. A task that was never polled has no waker, and
+    /// cannot have completed: false is returned in that case.
+    #[must_use]
+    pub fn retire(&self) -> bool {
+        self.waker.as_ref().is_some_and(|waker| waker.retire())
+    }
 }
 
 /// A unique identifier for a task.
