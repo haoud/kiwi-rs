@@ -78,56 +78,19 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 
 ## Features
 
-**Boot and CPU**
-- Boots with the [Limine](https://github.com/limine-bootloader/limine)
-  bootloader, from an ISO image that works with both BIOS and UEFI.
-- SMP support: every CPU found by the bootloader is started and used by the
-  scheduler (up to 64 CPUs by default, see `MAX_CPUS`).
-- GDT, TSS and IDT setup. CPU exceptions are reported with the registers, the
-  decoded error code and a backtrace (see [docs/exceptions.md](docs/exceptions.md)):
-  a fault in a kernel thread kills only that thread, and the others make the
-  kernel panic. The double fault, the NMI and the machine check run on their
-  own stacks, so that a kernel stack overflow is still reported.
-- A panic on one CPU stops all the other CPUs.
-- Interrupts through the Local APIC and the I/O APIC (the legacy PIC is
-  disabled), with vectors allocated on demand and a handler per interrupt
-  line registered at run time (see [docs/interrupts.md](docs/interrupts.md)).
-
-**Memory**
-- A metadata table that tracks the state of every physical page.
-- A buddy allocator for physical memory (blocks of up to 16 MiB).
-- A kernel heap, so that the kernel can use `alloc` (`Box`, `Vec`...): size
-  classes with per-CPU caches, and the buddy allocator for large allocations.
-
-**Time**
-- The Local APIC timer, calibrated with the PIT, ticks at 1000 Hz on each CPU.
-- `Instant` and `Duration` types with a better resolution than a timer tick.
-- Per-CPU one-shot and periodic timers, which can be rearmed or cancelled from
-  their own callback.
-
-**Scheduling and concurrency**
-- A preemptive scheduler for kernel threads, with pluggable scheduling
-  policies. The current policy is a simple round-robin with a 50 ms time slice.
-- Accounting of the busy and idle time of each CPU.
-- A per-CPU asynchronous executor to run kernel `Future`s, with an async
-  `sleep`.
-- Spinlocks that disable interrupts while they are held, so that an interrupt
-  handler can never deadlock on a lock held by the code it interrupted.
-
-**Devices**
-- A PS/2 keyboard driver, with US (QWERTY) and French (AZERTY) layouts.
-- A framebuffer driver with PSF1 and PSF2 bitmap fonts (the Terminus font is
-  embedded in the kernel).
-- Kernel logs on the serial port.
-
-**Debug console** (optional, enabled with `make run-debug`)
-- A text user interface drawn on the framebuffer with
-  [Ratatui](https://ratatui.rs), with line editing, command history and
-  scrollback.
-- A sidebar that monitors the CPU load and the memory usage, and a scrolling
-  memory dump.
-- Built-in commands: `help`, `cls`, `echo`, `history`, `mem`, `cpu`, `uptime`,
-  `ver`, `ps`, `stress`, `keyb` (to change the keyboard layout) and `reboot`.
+- Boots with [Limine](https://github.com/limine-bootloader/limine) on BIOS and
+  UEFI, and uses every CPU (SMP).
+- Interrupts through the Local and I/O APIC, with lines requested at run time
+  ([docs/interrupts.md](docs/interrupts.md)).
+- CPU exceptions reported with the registers and a backtrace
+  ([docs/exceptions.md](docs/exceptions.md)).
+- Physical memory managed by a buddy allocator, and a kernel heap with per-CPU
+  caches.
+- A 1000 Hz timer on each CPU, with one-shot and periodic timers.
+- A preemptive scheduler for kernel threads, and a per-CPU async executor.
+- PS/2 keyboard (QWERTY and AZERTY), framebuffer and serial logs.
+- An optional debug console with a text user interface
+  ([Ratatui](https://ratatui.rs)), enabled with `make run-debug`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -153,7 +116,7 @@ kiwi-rs/
 ├── kernel/                 The kernel (Cargo workspace)
 │   ├── src/
 │   │   ├── arch/           Architecture code: generic interface and x86_64
-│   │   ├── mm/             Physical memory: page table, buddy allocator, heap
+│   │   ├── mm/             Physical memory: page metadata, buddy allocator, heap
 │   │   ├── scheduler/      Scheduler, tasks and scheduling policies
 │   │   ├── future/         Per-CPU async executor
 │   │   ├── time/           Instant, Duration and timers
@@ -161,7 +124,9 @@ kiwi-rs/
 │   │   ├── video/          Framebuffer and PSF fonts
 │   │   ├── debug/          Kernel side of the debug console
 │   │   ├── library/        Kernel library (locks, stacks, alignment...)
+│   │   ├── test/           Test framework of the kernel
 │   │   └── config.rs       Compile-time configuration
+│   ├── tests/              Integration tests, run in QEMU
 │   ├── crates/
 │   │   ├── console/        The debug console, independent from the kernel
 │   │   └── macros/         Procedural macros (e.g. #[init])
@@ -178,28 +143,12 @@ kiwi-rs/
 
 ### Prerequisites
 
-- **Rust** with `rustup`, which you can install by following the instructions
-  on the [official website](https://www.rust-lang.org/tools/install). You do
-  not need to install the toolchain yourself: `rustup` reads
-  `kernel/rust-toolchain.toml` and installs the right nightly toolchain, with
-  `rust-src` and the `x86_64-unknown-none` target, on the first build.
-- **QEMU** (`qemu-system-x86_64`) with SDL support, to run the kernel in a
-  virtual machine.
-- **xorriso**, to create the bootable ISO image.
-- **git**, **make** and a **C compiler**: the first run downloads and builds
-  the Limine tools in `bin/src/limine`.
+Kiwi needs **Rust** (installed with `rustup`, which installs the pinned nightly
+toolchain on the first build), **QEMU**, **xorriso**, **git**, **make** and a
+**C compiler**. Follow the guide for your system:
 
-On Debian or Ubuntu (including WSL 2), you can install them with:
-
-```sh
-sudo apt install qemu-system-x86 qemu-system-gui xorriso git make build-essential
-```
-
-> [!TIP]
-> On WSL 2, the QEMU window is displayed with WSLg, available out of the box on
-> Windows 11 and recent versions of Windows 10.
-
-On macOS, follow [docs/macos.md](docs/macos.md).
+- [Linux (and WSL 2)](docs/linux.md)
+- [macOS](docs/macos.md)
 
 ### Building and Running
 
@@ -276,9 +225,9 @@ create a pull request. You can also simply open an issue with the tag
 4. Push to the Branch (`git push origin feature/AmazingFeature`)
 5. Open a Pull Request
 
-Please make sure that `cargo clippy` (run in `kernel/`) does not report new
-warnings: the project enables the `pedantic` lints, and every `unsafe` block
-must have a `// SAFETY:` comment.
+Please make sure that `make lint` and `make test` pass: the project enables
+the `pedantic` lints, and every `unsafe` block must have a `// SAFETY:`
+comment.
 
 The documentation is written in English.
 
