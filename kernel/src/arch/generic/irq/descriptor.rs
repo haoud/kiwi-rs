@@ -13,19 +13,26 @@
 //! that the next ones of the line will not be: a line stuck active, or a
 //! device that is not configured, would otherwise flood the log, and freeze
 //! the CPU that receives the interrupts.
+//!
+//! The handlers of each line are timed with [`arch::time::timestamp`], for
+//! the statistics of the interrupts (see [`super::stats`]).
 use super::{Context, Handler, IrqStatus, Line};
-use crate::library::{lock::spin::Spinlock, report::ReportLimit};
+use crate::{
+    arch,
+    library::{lock::spin::Spinlock, report::ReportLimit, stats::DurationStats},
+};
 
 /// The number of unclaimed interrupts of a line that are logged, from the
 /// registration of its handler.
 pub const UNCLAIMED_LOG_LIMIT: u64 = 1000;
 
-/// The descriptor of a line: its handler, if it has one, and the number of
-/// its interrupts that were not claimed.
+/// The descriptor of a line: its handler, if it has one, the number of its
+/// interrupts that were not claimed, and the durations of its handlers.
 #[derive(Debug)]
 pub struct IrqDescriptor {
     handler: Option<Handler>,
     unclaimed: ReportLimit,
+    durations: DurationStats,
 }
 
 impl IrqDescriptor {
@@ -35,6 +42,7 @@ impl IrqDescriptor {
         Self {
             handler: None,
             unclaimed: ReportLimit::new(UNCLAIMED_LOG_LIMIT),
+            durations: DurationStats::new(),
         }
     }
 
@@ -70,6 +78,14 @@ impl IrqDescriptor {
     #[must_use]
     pub fn unclaimed(&self) -> u64 {
         self.unclaimed.count()
+    }
+
+    /// Returns the durations of the calls of the handlers of the line since
+    /// the boot, in cycles of [`arch::time::timestamp`]. They are kept when
+    /// the handler changes.
+    #[must_use]
+    pub const fn durations(&self) -> &DurationStats {
+        &self.durations
     }
 }
 
@@ -109,10 +125,13 @@ pub fn get(line: Line) -> &'static Spinlock<IrqDescriptor> {
 /// logged (see [`UNCLAIMED_LOG_LIMIT`]).
 pub fn handle(line: Line, context: &Context) {
     let descriptor = get(line).lock();
-    let status = descriptor
-        .handler
-        .as_ref()
-        .map(|handler| handler.call(context));
+    let status = descriptor.handler.as_ref().map(|handler| {
+        let start = arch::time::timestamp();
+        let status = handler.call(context);
+        let end = arch::time::timestamp();
+        descriptor.durations.record(end.saturating_sub(start));
+        status
+    });
 
     if status == Some(IrqStatus::Handled) {
         return;
@@ -163,6 +182,24 @@ mod tests {
         handle(UNUSED_LINE, &context);
         assert_eq!(get(UNUSED_LINE).lock().unclaimed(), 0);
         drop(registration);
+    }
+
+    #[ktest]
+    fn calls_of_the_handler_are_timed() {
+        let frame = InterruptFrame::default();
+        let context = Context::new(Some(UNUSED_LINE), &frame);
+        let count = get(UNUSED_LINE).lock().durations().count();
+
+        // An interrupt without handler is not timed.
+        handle(UNUSED_LINE, &context);
+        assert_eq!(get(UNUSED_LINE).lock().durations().count(), count);
+
+        let registration =
+            irq::request(UNUSED_LINE, Handler::function(|_| IrqStatus::Handled)).unwrap();
+        handle(UNUSED_LINE, &context);
+        handle(UNUSED_LINE, &context);
+        drop(registration);
+        assert_eq!(get(UNUSED_LINE).lock().durations().count(), count + 2);
     }
 
     #[ktest]

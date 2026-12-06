@@ -40,6 +40,9 @@ descriptor of the line, so never concurrently for the same line. The
 architecture also receives the interrupts itself: it finds the line of an
 interrupt, builds a `Context`, calls `irq::handle(line, &context)`, then
 `context.acknowledge_irq()`.
+It counts the interrupts without line (timer, spurious and unexpected
+interrupts) with `irq::stats::record`, and provides the cycle counter used to
+time the handlers (`arch::target::time::timestamp` and `timestamp_frequency`).
 
 ## Requesting an interrupt line
 
@@ -201,6 +204,30 @@ are counted in the dispatch, for all the vectors together. Linux counts the
 unclaimed interrupts in a similar way (`note_interrupt`), and also disables a
 line whose interrupts are almost never claimed, which Kiwi does not do yet.
 
+## Statistics
+
+The interrupts are counted for debugging, and the debug console displays them
+(the Interrupts panel and the `irq` command). `kernel/src/arch/generic/irq/stats.rs`
+gathers two kinds of counters:
+
+- The interrupts of a line are counted by its descriptor, for all the CPUs
+  together, since a line can be routed to any CPU. `irq::handle` times the call
+  of the handler, while it already holds the lock of the descriptor, so the
+  counters cost no atomic read-modify-write. They are kept when the handler of
+  the line changes.
+- The interrupts without line (the timer, the spurious and the unexpected
+  interrupts) are counted by each CPU, which is the only writer of its
+  counters. Only the timer is timed: the others have no handler. The timer
+  also measures its jitter, the gap between its period and the time elapsed
+  between two ticks.
+
+The handlers are timed with the cycle counter of the CPU (the TSC on
+`x86_64`), whose frequency is measured while calibrating the Local APIC timer
+of the bootstrap processor. Both kinds of counters use `DurationStats`
+(`kernel/src/library/stats.rs`): a count, a total, a maximum since the boot,
+and a recent maximum that the console resets each time it reads it, which is
+why the console must be its only reader.
+
 ## Locking
 
 The I/O APIC is only reachable through the lock of `IO_APIC`: its methods take
@@ -247,3 +274,5 @@ even requested again, its new handler is called once for nothing, and returns
   (`note_interrupt`).
 - The lines are not shared (see [One handler per line](#one-handler-per-line)).
 - No MSI or MSI-X, and no deferred work (bottom halves, threaded handlers).
+- The durations of the handlers assume that every CPU counts cycles at the
+  frequency measured on the bootstrap processor.
