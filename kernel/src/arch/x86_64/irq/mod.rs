@@ -5,7 +5,11 @@
 //! functions of this module. See `docs/interrupts.md`.
 use crate::{
     arch::{
-        irq::{self, Context},
+        self,
+        irq::{
+            self, Context,
+            stats::{self, SystemIrq},
+        },
         x86_64::{
             self, apic,
             cpu::{Privilege, rflags},
@@ -103,7 +107,8 @@ static UNEXPECTED: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
 ///   serviced.
 ///
 /// Only the first spurious and unexpected interrupts are logged (see
-/// [`UNEXPECTED_LOG_LIMIT`]).
+/// [`UNEXPECTED_LOG_LIMIT`]). The interrupts without line are counted in the
+/// statistics of the CPU, and the timer is timed (see [`stats`]).
 ///
 /// The line of a vector is read, then the lock of the vectors is released
 /// before the handler is called. If the line is disabled meanwhile, the
@@ -115,9 +120,12 @@ pub fn dispatch(vector: Vector, frame: &InterruptFrame) -> TrapExit {
     let number = vector.as_u8();
     let context = if vector == Vector::TIMER {
         let context = Context::new(None, frame);
+        let start = arch::time::timestamp();
         apic::local::timer::handle_irq(&context);
+        stats::record(SystemIrq::Timer, start, arch::time::timestamp());
         context
     } else if Vector::LEGACY_PIC.contains(&number) || vector == Vector::SPURIOUS {
+        record_untimed(SystemIrq::Spurious);
         if let Some(report) = SPURIOUS.record() {
             log::warn!("Spurious interrupt on vector {vector} ({report})");
         }
@@ -127,11 +135,15 @@ pub fn dispatch(vector: Vector, frame: &InterruptFrame) -> TrapExit {
         let context = Context::new(line, frame);
         if let Some(line) = line {
             irq::handle(line, &context);
-        } else if let Some(report) = UNEXPECTED.record() {
-            log::warn!("Unexpected interrupt on vector {vector} ({report})");
+        } else {
+            record_untimed(SystemIrq::Unexpected);
+            if let Some(report) = UNEXPECTED.record() {
+                log::warn!("Unexpected interrupt on vector {vector} ({report})");
+            }
         }
         context
     } else {
+        record_untimed(SystemIrq::Unexpected);
         if let Some(report) = UNEXPECTED.record() {
             log::warn!("Unexpected system interrupt on vector {vector} ({report})");
         }
@@ -141,4 +153,10 @@ pub fn dispatch(vector: Vector, frame: &InterruptFrame) -> TrapExit {
     // Does nothing if a handler already signaled the end of the interrupt.
     context.acknowledge_irq();
     TrapExit::Scheduler
+}
+
+/// Counts an interrupt without handler in the statistics of the CPU.
+fn record_untimed(irq: SystemIrq) {
+    let now = arch::time::timestamp();
+    stats::record(irq, now, now);
 }

@@ -90,7 +90,8 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 - A preemptive scheduler for kernel threads, and a per-CPU async executor.
 - PS/2 keyboard (QWERTY and AZERTY), framebuffer and serial logs.
 - An optional debug console with a text user interface
-  ([Ratatui](https://ratatui.rs)), enabled with `make run-debug`.
+  ([Ratatui](https://ratatui.rs)), enabled with `make run-debug`: it monitors
+  the CPUs, the memory, the interrupts and the kernel heap.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

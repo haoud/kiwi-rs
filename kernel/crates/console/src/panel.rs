@@ -14,8 +14,8 @@ use ratatui::{
 };
 
 use crate::{
-    format::{Bytes, Percent},
-    system::{MemoryUsage, Stats},
+    format::{Bytes, Count, Nanos, Percent},
+    system::{HeapActivity, MemoryUsage, Stats},
     theme,
 };
 
@@ -92,9 +92,11 @@ pub fn split_columns<const N: usize>(area: Rect, widths: [u16; N]) -> [Rect; N] 
 const SPARKLINE_HEIGHT: u16 = 4;
 
 /// Draws a sparkline of the most recent samples of a history that fit in the
-/// given area. The color of each sample is given by `color`.
+/// given area, `max` being the value of a full column. The color of each
+/// sample is given by `color`.
 fn render_history(
     history: &[u64],
+    max: u64,
     area: Rect,
     color: impl Fn(u64) -> ratatui::style::Color,
     buf: &mut Buffer,
@@ -113,7 +115,7 @@ fn render_history(
         .collect();
     Sparkline::default()
         .data(recent)
-        .max(1000)
+        .max(max)
         .direction(RenderDirection::RightToLeft)
         .style(Style::new().bg(theme::SURFACE))
         .render(area, buf);
@@ -184,7 +186,7 @@ impl Panel for CpuPanel {
         render_key_value("average load", &value, summary, buf);
 
         let samples: Vec<u64> = stats.load_history.iter().copied().collect();
-        render_history(&samples, history, |_| theme::TEAL, buf);
+        render_history(&samples, 1000, history, |_| theme::TEAL, buf);
 
         for (row, cpu) in cpus.rows().zip(&stats.cpus) {
             let label = Line::from(vec_spans([
@@ -277,153 +279,251 @@ impl Panel for MemoryPanel {
             .map(|&sample| if sample == 0 { 0 } else { sample.max(lowest) })
             .collect();
         let color = |sample| theme::usage(u32::try_from(sample).unwrap_or(u32::MAX));
-        render_history(&samples, history, color, buf);
+        render_history(&samples, 1000, history, color, buf);
 
         Self::render_physical(stats.memory, physical, buf);
         Self::render_kernel(stats.memory, kernel, buf);
     }
 }
 
-/// Builds a vector of spans from an array, to build a [`Line`].
-fn vec_spans<const N: usize>(spans: [Span<'static>; N]) -> Vec<Span<'static>> {
-    Vec::from(spans)
+/// Draws an auto-scaled sparkline of the most recent samples of a history: a
+/// full column is the largest sample displayed, so that the variations stay
+/// visible whatever the order of magnitude of the samples.
+fn render_scaled_history(history: &[u64], area: Rect, buf: &mut Buffer) {
+    let width = usize::from(area.width);
+    let visible = history.iter().rev().take(width);
+    let max = visible.max().copied().unwrap_or(0).max(1);
+    render_history(history, max, area, |_| theme::INFO, buf);
 }
 
-/// A hexadecimal dump of a memory region that scrolls continuously, looping
-/// back to the start of the region when its end is reached.
-#[derive(Debug, Clone, Copy)]
-pub struct HexDumpPanel {
-    title: &'static str,
-    memory: &'static [u8],
+/// Displays the number of interrupts per second with its recent history, and
+/// for each source of interrupts its line, if it has one, its rate and the
+/// average and longest durations of its handlers, then the jitter of the timer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InterruptsPanel;
 
-    /// The offset of the first byte displayed when the console starts.
-    start: usize,
+impl InterruptsPanel {
+    /// The widths of the columns of the table of the sources, after the
+    /// column of the name of the source: its line, its rate, and the average
+    /// and longest durations of its handlers.
+    const COLUMNS: [u16; 4] = [5, 7, 9, 9];
 
-    /// The number of lines scrolled since the console started.
-    scrolled: usize,
-}
-
-impl HexDumpPanel {
-    /// The time between two lines of the dump.
-    pub const LINE_PERIOD: core::time::Duration = core::time::Duration::from_millis(100);
-
-    /// The width of the address column, followed by a space.
-    const ADDRESS_WIDTH: u16 = 9;
-
-    /// Creates a panel dumping the given memory, which must never be modified
-    /// since it is read without any synchronization (e.g. read-only data).
-    #[must_use]
-    pub const fn new(title: &'static str, memory: &'static [u8]) -> Self {
-        Self {
-            title,
-            memory,
-            start: 0,
-            scrolled: 0,
+    /// Draws a row of the table of the sources: the name on the left, and the
+    /// values right-aligned in their columns.
+    fn render_row(name: &Span<'_>, values: [Span<'_>; 4], area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
         }
-    }
-
-    /// Starts the dump at the given offset in the memory, for example to skip
-    /// a dull beginning.
-    #[must_use]
-    pub const fn starting_at(mut self, offset: usize) -> Self {
-        self.start = offset;
-        self
-    }
-
-    /// Returns the number of bytes displayed per line for the given width:
-    /// each byte needs 3 columns in hexadecimal and 1 column in ASCII.
-    fn bytes_per_line(width: u16) -> usize {
-        let available = usize::from(width.saturating_sub(Self::ADDRESS_WIDTH)) / 4;
-        [16, 8, 4, 2, 1]
-            .into_iter()
-            .find(|&n| n <= available)
-            .unwrap_or(1)
-    }
-
-    /// Returns the color of a byte, depending on its kind.
-    fn color(byte: u8) -> ratatui::style::Color {
-        match byte {
-            0 => theme::BORDER,
-            b' '..=b'~' => theme::TEXT,
-            0xFF => theme::WARNING,
-            0x80..=0xFE => theme::TEAL,
-            _ => theme::INFO,
+        let [name_area, line, rate, average, max] = split_columns(
+            area,
+            [
+                FILL,
+                Self::COLUMNS[0],
+                Self::COLUMNS[1],
+                Self::COLUMNS[2],
+                Self::COLUMNS[3],
+            ],
+        );
+        buf.set_span(name_area.x, name_area.y, name, name_area.width);
+        for (column, value) in [line, rate, average, max].into_iter().zip(values) {
+            let width = u16::try_from(value.width())
+                .unwrap_or(u16::MAX)
+                .min(column.width);
+            buf.set_span(column.right() - width, column.y, &value, width);
         }
     }
 }
 
-impl Panel for HexDumpPanel {
+impl Panel for InterruptsPanel {
     fn title(&self) -> &'static str {
-        self.title
+        "Interrupts"
     }
 
-    fn height(&self, _: &Stats, _: u16) -> u16 {
-        3
+    /// The panel needs one row for the total rate, the rows of the sparkline,
+    /// an empty row, a header, one row per source, an empty row and one row
+    /// for the jitter of the timer.
+    fn height(&self, stats: &Stats, _: u16) -> u16 {
+        if stats.interrupts.is_empty() {
+            return 1;
+        }
+        let sources = u16::try_from(stats.interrupts.len()).unwrap_or(u16::MAX);
+        let jitter = if stats.timer_jitter_ns.is_some() {
+            2
+        } else {
+            0
+        };
+        (1 + SPARKLINE_HEIGHT + 1 + 1 + jitter).saturating_add(sources)
     }
 
-    fn is_flexible(&self) -> bool {
-        true
-    }
-
-    fn update(&mut self, uptime: core::time::Duration) {
-        let lines = uptime.as_millis() / Self::LINE_PERIOD.as_millis();
-        self.scrolled = usize::try_from(lines).unwrap_or(0);
-    }
-
-    fn render(&self, _: &Stats, area: Rect, buf: &mut Buffer) {
-        let per_line = Self::bytes_per_line(area.width);
-        let lines = self.memory.len().div_ceil(per_line);
-        if lines == 0 {
+    fn render(&self, stats: &Stats, area: Rect, buf: &mut Buffer) {
+        if stats.interrupts.is_empty() {
+            buf.set_span(
+                area.x,
+                area.y,
+                &Span::styled("not available", theme::muted()),
+                area.width,
+            );
             return;
         }
 
-        let rows = usize::from(area.height);
-        let current = (self.start / per_line + self.scrolled) % lines;
-        for (row, y) in (area.top()..area.bottom()).enumerate() {
-            // The last row displays the current line, and the rows above it
-            // the previous lines, wrapping around the region.
-            let line = (current + lines * rows - (rows - 1 - row)) % lines;
-            let offset = line * per_line;
-            let bytes = &self.memory[offset..(offset + per_line).min(self.memory.len())];
+        let sources = u16::try_from(stats.interrupts.len()).unwrap_or(u16::MAX);
+        let [summary, history, _, header, table, _, jitter] =
+            split_rows(area, [1, SPARKLINE_HEIGHT, 1, 1, sources, 1, 1]);
 
-            let current = row + 1 == rows;
-            let background = if current {
-                theme::SURFACE
+        let value = Line::from(vec_spans([
+            Span::styled(
+                format!("{}", Count(stats.total_interrupts())),
+                Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" /s", theme::muted()),
+        ]));
+        render_key_value("total", &value, summary, buf);
+
+        let samples: Vec<u64> = stats.irq_history.iter().copied().collect();
+        render_scaled_history(&samples, history, buf);
+
+        Self::render_row(
+            &Span::styled("source", theme::muted()),
+            [
+                Span::styled("line", theme::muted()),
+                Span::styled("/s", theme::muted()),
+                Span::styled("avg", theme::muted()),
+                Span::styled("max", theme::muted()),
+            ],
+            header,
+            buf,
+        );
+        for (row, irq) in table.rows().zip(&stats.interrupts) {
+            // A source without any interrupt during the period has no
+            // duration: a dash is clearer than "0 ns".
+            let (average, max) = if irq.per_second == 0 {
+                (
+                    Span::styled("-", theme::muted()),
+                    Span::styled("-", theme::muted()),
+                )
             } else {
-                theme::BACKGROUND
+                (
+                    Span::styled(format!("{}", Nanos(irq.average_ns)), theme::text()),
+                    Span::styled(
+                        format!("{}", Nanos(irq.max_ns)),
+                        Style::new().fg(latency_color(irq.max_ns)),
+                    ),
+                )
             };
-            buf.set_style(
-                Rect::new(area.x, y, area.width, 1),
-                Style::new().bg(background),
+            Self::render_row(
+                &Span::styled(irq.source.name(), Style::new().fg(theme::TEXT)),
+                [
+                    irq.source.line().map_or_else(
+                        || Span::styled("-", theme::muted()),
+                        |line| Span::styled(format!("{line}"), theme::text()),
+                    ),
+                    Span::styled(format!("{}", Count(irq.per_second)), theme::text()),
+                    average,
+                    max,
+                ],
+                row,
+                buf,
             );
+        }
 
-            let address = bytes.as_ptr() as usize;
-            let address_style = if current {
-                Style::new().fg(theme::ACCENT)
-            } else {
-                theme::muted()
-            };
-            // Only display the low 32 bits of the address, which are enough
-            // to follow the progression of the dump in a narrow panel.
-            #[allow(clippy::cast_possible_truncation)]
-            buf.set_string(area.x, y, format!("{:08x}", address as u32), address_style);
-
-            let mut x = area.x + Self::ADDRESS_WIDTH;
-            let ascii_x = x + u16::try_from(per_line * 3).unwrap_or(u16::MAX);
-            for (i, &byte) in bytes.iter().enumerate() {
-                let style = Style::new().fg(Self::color(byte));
-                buf.set_string(x, y, format!("{byte:02x}"), style);
-                let ch = if byte.is_ascii_graphic() || byte == b' ' {
-                    char::from(byte)
-                } else {
-                    '·'
-                };
-                let column = ascii_x + u16::try_from(i).unwrap_or(u16::MAX);
-                buf.set_string(column, y, ch.encode_utf8(&mut [0; 4]), style);
-                x += 3;
-            }
+        if let Some(ns) = stats.timer_jitter_ns {
+            let value = Line::from(Span::styled(
+                format!("{}", Nanos(ns)),
+                Style::new().fg(latency_color(ns)),
+            ));
+            render_key_value("timer jitter", &value, jitter, buf);
         }
     }
+}
+
+/// Returns the color of a latency: green below 50 µs, yellow below 1 ms, and
+/// red above, when it becomes noticeable at the 1 kHz rate of a timer.
+fn latency_color(ns: u64) -> ratatui::style::Color {
+    match ns {
+        0..50_000 => theme::SUCCESS,
+        50_000..1_000_000 => theme::WARNING,
+        _ => theme::ERROR,
+    }
+}
+
+/// Displays the usage of the kernel heap, and the number of allocations and
+/// frees per second with the recent history of the allocations.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeapPanel;
+
+impl HeapPanel {
+    /// Draws the heading: the memory allocated, the size of the heap and the
+    /// usage ratio between them, colored by its level.
+    fn render_heading(heap: &HeapActivity, area: Rect, buf: &mut Buffer) {
+        let permille = crate::format::permille(heap.used, heap.size);
+        let value = Line::from(vec_spans([
+            Span::styled(
+                format!("{}", Bytes(heap.used)),
+                Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" / {}", Bytes(heap.size)), theme::muted()),
+            Span::styled(
+                format!("  {}", Percent(permille)),
+                Style::new().fg(theme::usage(permille)),
+            ),
+        ]));
+        render_key_value("used", &value, area, buf);
+    }
+}
+
+impl Panel for HeapPanel {
+    fn title(&self) -> &'static str {
+        "Kernel heap"
+    }
+
+    /// The panel needs one row for its heading, the rows of the sparkline, an
+    /// empty row and three rows of counters.
+    fn height(&self, stats: &Stats, _: u16) -> u16 {
+        if stats.heap.is_none() {
+            return 1;
+        }
+        1 + SPARKLINE_HEIGHT + 1 + 3
+    }
+
+    fn render(&self, stats: &Stats, area: Rect, buf: &mut Buffer) {
+        let Some(heap) = &stats.heap else {
+            buf.set_span(
+                area.x,
+                area.y,
+                &Span::styled("not available", theme::muted()),
+                area.width,
+            );
+            return;
+        };
+
+        let [heading, history, _, allocations, frees, live] =
+            split_rows(area, [1, SPARKLINE_HEIGHT, 1, 1, 1, 1]);
+        Self::render_heading(heap, heading, buf);
+
+        let samples: Vec<u64> = stats.allocation_history.iter().copied().collect();
+        render_scaled_history(&samples, history, buf);
+
+        let rate = |count: u64| {
+            Line::from(vec_spans([
+                Span::styled(format!("{}", Count(count)), theme::text()),
+                Span::styled(" /s", theme::muted()),
+            ]))
+        };
+        render_key_value(
+            "allocations",
+            &rate(heap.allocations_per_second),
+            allocations,
+            buf,
+        );
+        render_key_value("frees", &rate(heap.frees_per_second), frees, buf);
+        let value = Line::from(Span::styled(format!("{}", Count(heap.live)), theme::text()));
+        render_key_value("live objects", &value, live, buf);
+    }
+}
+
+/// Builds a vector of spans from an array, to build a [`Line`].
+fn vec_spans<const N: usize>(spans: [Span<'static>; N]) -> Vec<Span<'static>> {
+    Vec::from(spans)
 }
 
 /// Tests of the memory panel.
@@ -580,6 +680,124 @@ mod tests {
             for height in 0..12 {
                 let area = Rect::new(0, 0, width, height);
                 MemoryPanel.render(&stats, area, &mut Buffer::empty(area));
+            }
+        }
+    }
+}
+
+/// Tests of the interrupts and kernel heap panels.
+///
+/// Expected behaviors: both panels display "not available" on a single row
+/// when the system does not provide their statistics; otherwise the
+/// interrupts panel displays the total rate, one row per source with its
+/// rate and durations (a dash instead of the durations of a source without
+/// interrupts), and the jitter of the timer, and the heap panel displays its
+/// usage and its rates. Any size can be drawn without panicking.
+#[cfg(test)]
+mod activity_tests {
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    use super::{HeapPanel, InterruptsPanel, Panel};
+    use crate::system::{HeapActivity, IrqRate, IrqSource, Stats};
+
+    fn rows(panel: &dyn Panel, stats: &Stats, width: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, width, panel.height(stats, width));
+        let mut buf = Buffer::empty(area);
+        panel.render(stats, area, &mut buf);
+        (0..area.height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn stats() -> Stats {
+        Stats {
+            interrupts: alloc::vec![
+                IrqRate {
+                    source: IrqSource::Named("timer"),
+                    per_second: 4000,
+                    average_ns: 3_500,
+                    max_ns: 120_000,
+                },
+                IrqRate {
+                    source: IrqSource::Line {
+                        number: 1,
+                        name: "ps2-keyboard".into(),
+                    },
+                    per_second: 0,
+                    average_ns: 0,
+                    max_ns: 0,
+                },
+            ],
+            timer_jitter_ns: Some(2_300_000),
+            heap: Some(HeapActivity {
+                size: 2 * 1024 * 1024,
+                used: 1024 * 1024,
+                allocations_per_second: 123_456,
+                frees_per_second: 1000,
+                live: 60,
+            }),
+            ..Stats::default()
+        }
+    }
+
+    #[test]
+    fn missing_statistics_are_not_available() {
+        for panel in [&InterruptsPanel as &dyn Panel, &HeapPanel] {
+            let rows = rows(panel, &Stats::default(), 42);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].contains("not available"));
+        }
+    }
+
+    #[test]
+    fn interrupts_are_displayed_by_source() {
+        let rows = rows(&InterruptsPanel, &stats(), 42);
+        assert!(rows[0].contains("total") && rows[0].contains("4000"));
+        // At 42 columns, the name takes 12 columns, then the line 5.
+        let line_of = |row: &String| row.chars().skip(12).take(5).collect::<String>();
+        let header = rows.iter().find(|row| row.contains("source")).unwrap();
+        assert_eq!(line_of(header).trim(), "line");
+        let timer = rows.iter().find(|row| row.contains("timer ")).unwrap();
+        assert!(timer.contains("4000") && timer.contains("3.5 µs") && timer.contains("120.0 µs"));
+        assert_eq!(line_of(timer).trim(), "-");
+        let keyboard = rows
+            .iter()
+            .find(|row| row.contains("ps2-keyboard"))
+            .unwrap();
+        assert_eq!(line_of(keyboard).trim(), "1");
+        assert!(keyboard.contains('-') && !keyboard.contains("ns"));
+        let jitter = rows.last().unwrap();
+        assert!(jitter.contains("timer jitter") && jitter.contains("2.3 ms"));
+    }
+
+    #[test]
+    fn heap_activity_is_displayed() {
+        let rows = rows(&HeapPanel, &stats(), 42);
+        assert!(rows[0].contains("1.0 MiB") && rows[0].contains("2.0 MiB"));
+        assert!(rows[0].contains("50.0%"));
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("allocations") && row.contains("123.4k"))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("frees") && row.contains("1000"))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("live objects") && row.contains("60"))
+        );
+    }
+
+    #[test]
+    fn any_size_can_be_drawn() {
+        let stats = stats();
+        for panel in [&InterruptsPanel as &dyn Panel, &HeapPanel] {
+            for width in 1..60 {
+                for height in 0..16 {
+                    let area = Rect::new(0, 0, width, height);
+                    panel.render(&stats, area, &mut Buffer::empty(area));
+                }
             }
         }
     }

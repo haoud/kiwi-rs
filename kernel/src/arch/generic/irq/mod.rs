@@ -6,7 +6,8 @@
 //!
 //! - This module is arch-neutral: it keeps the handler of each line
 //!   ([`descriptor`]), registers and unregisters it ([`request`],
-//!   [`Registration`]), and calls it ([`handle`]).
+//!   [`Registration`]), and calls it ([`handle`]). It also keeps the statistics
+//!   of the interrupts ([`stats`]).
 //! - The architecture receives the interrupts, finds their line and calls
 //!   [`handle`]. Like the other modules of `arch`, this module calls the
 //!   functions of the architecture in `arch::target::irq`, which are listed in
@@ -19,6 +20,7 @@ pub mod context;
 pub mod descriptor;
 pub mod handler;
 pub mod line;
+pub mod stats;
 
 pub use context::Context;
 pub use descriptor::handle;

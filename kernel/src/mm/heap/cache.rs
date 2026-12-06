@@ -14,7 +14,7 @@
 use core::{
     cell::{Cell, UnsafeCell},
     ptr::NonNull,
-    sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
+    sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering},
 };
 
 use arrayvec::ArrayVec;
@@ -35,11 +35,20 @@ pub const BATCH: usize = CAPACITY / 2;
 pub struct CpuCache {
     stacks: UnsafeCell<[ArrayVec<NonNull<u8>, CAPACITY>; class::COUNT]>,
 
-    /// The number of bytes allocated minus the number of bytes freed through
-    /// this cache. It wraps around when the CPU frees more than it allocated:
-    /// only the sum of the counters of all the CPUs is meaningful. It is only
-    /// written by its CPU, without atomic instruction, and read by the others.
-    usage: AtomicUsize,
+    /// For each size class, the number of objects allocated minus the number
+    /// of objects freed through this cache. It wraps around when the CPU frees
+    /// more than it allocated: only the sum of the counters of all the CPUs
+    /// is meaningful.
+    ///
+    /// Like the other counters below, it is only written by its CPU, without
+    /// atomic instruction, and read by the others.
+    objects: [AtomicUsize; class::COUNT],
+
+    /// The number of objects allocated through this cache since the boot.
+    allocations: AtomicU64,
+
+    /// The number of objects freed through this cache since the boot.
+    frees: AtomicU64,
 
     /// True once the cache has been added to [`CACHES`].
     registered: Cell<bool>,
@@ -51,21 +60,29 @@ impl CpuCache {
     pub const fn new() -> Self {
         Self {
             stacks: UnsafeCell::new([const { ArrayVec::new_const() }; class::COUNT]),
-            usage: AtomicUsize::new(0),
+            objects: [const { AtomicUsize::new(0) }; class::COUNT],
+            allocations: AtomicU64::new(0),
+            frees: AtomicU64::new(0),
             registered: Cell::new(false),
         }
     }
 
-    /// Adds `bytes` to the usage counter of this cache. Only the CPU owning
-    /// the cache can call it, so a load and a store are enough.
-    fn account(&self, bytes: usize, allocated: bool) {
-        let usage = self.usage.load(Ordering::Relaxed);
-        let usage = if allocated {
-            usage.wrapping_add(bytes)
+    /// Accounts an object of the given class allocated or freed through this
+    /// cache. Only the CPU owning the cache can call it, so a load and a store
+    /// are enough.
+    fn account(&self, class: SizeClass, allocated: bool) {
+        let objects = &self.objects[class.index()];
+        let count = objects.load(Ordering::Relaxed);
+        let (count, operations) = if allocated {
+            (count.wrapping_add(1), &self.allocations)
         } else {
-            usage.wrapping_sub(bytes)
+            (count.wrapping_sub(1), &self.frees)
         };
-        self.usage.store(usage, Ordering::Relaxed);
+        objects.store(count, Ordering::Relaxed);
+        operations.store(
+            operations.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -87,18 +104,56 @@ static CACHES: [AtomicPtr<CpuCache>; MAX_CPUS] =
 /// The number of caches added to [`CACHES`].
 static CACHE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Returns the number of bytes allocated through the caches of all the CPUs.
-pub fn usage() -> usize {
-    CACHES
+/// The counters of the caches of all the CPUs, summed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Statistics {
+    /// The number of objects currently allocated in each size class.
+    pub objects: [usize; class::COUNT],
+
+    /// The number of objects allocated since the boot.
+    pub allocations: u64,
+
+    /// The number of objects freed since the boot.
+    pub frees: u64,
+}
+
+impl Statistics {
+    /// Returns the number of bytes currently allocated in all the classes.
+    #[must_use]
+    pub fn usage(&self) -> usize {
+        self.objects
+            .iter()
+            .zip(SizeClass::ALL)
+            .fold(0, |sum, (&count, class)| {
+                sum.wrapping_add(count.wrapping_mul(class.size()))
+            })
+    }
+}
+
+/// Returns the sum of the counters of the caches of all the CPUs. Since they
+/// are read while the other CPUs keep allocating, this is only a snapshot.
+pub fn statistics() -> Statistics {
+    let mut stats = Statistics::default();
+    let caches = CACHES
         .iter()
         .take(CACHE_COUNT.load(Ordering::Acquire).min(MAX_CPUS))
         .map(|cache| cache.load(Ordering::Acquire))
-        .filter(|cache| !cache.is_null())
-        .fold(0, |sum, cache| {
-            // SAFETY: The registered caches are per-CPU variables, which live
-            // forever. Only their atomic counter is read.
-            sum.wrapping_add(unsafe { (*cache).usage.load(Ordering::Relaxed) })
-        })
+        .filter(|cache| !cache.is_null());
+    for cache in caches {
+        // SAFETY: The registered caches are per-CPU variables, which live
+        // forever. Only their atomic counters are read.
+        let cache = unsafe { &*cache };
+        for (sum, count) in stats.objects.iter_mut().zip(&cache.objects) {
+            *sum = sum.wrapping_add(count.load(Ordering::Relaxed));
+        }
+        stats.allocations = stats
+            .allocations
+            .wrapping_add(cache.allocations.load(Ordering::Relaxed));
+        stats.frees = stats
+            .frees
+            .wrapping_add(cache.frees.load(Ordering::Relaxed));
+    }
+    stats
 }
 
 /// Runs `f` with an exclusive access to the stack of the given class in the
@@ -149,7 +204,7 @@ pub unsafe fn allocate(class: SizeClass) -> Option<NonNull<u8>> {
                 class::take(class, BATCH, |object| stack.push(object));
             }
             let object = stack.pop()?;
-            cache.account(class.size(), true);
+            cache.account(class, true);
             Some(object)
         })
     }
@@ -172,7 +227,7 @@ pub unsafe fn free(class: SizeClass, object: NonNull<u8>) {
                 class::give(class, stack.drain(BATCH..));
             }
             stack.push(object);
-            cache.account(class.size(), false);
+            cache.account(class, false);
         });
     }
 }
