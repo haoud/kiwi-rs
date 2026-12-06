@@ -206,7 +206,9 @@ where
         .task_runnable(task);
 }
 
-/// Returns the number of tasks that currently exist in the system.
+/// Returns the number of tasks that currently exist in the system. A
+/// terminated task stops being counted only once its memory, including its
+/// kernel stack, has been freed.
 #[must_use]
 pub fn task_count() -> usize {
     TASKS.lock().len()
@@ -422,12 +424,18 @@ pub fn run() -> ! {
                 .expect("No scheduler policy set")
                 .task_blocked(next);
         } else if state.is_terminated() {
-            TASKS.lock().retain(|t| !Arc::ptr_eq(t, &next));
             POLICY
                 .lock()
                 .as_mut()
                 .expect("No scheduler policy set")
-                .task_terminated(next);
+                .task_terminated(Arc::clone(&next));
+
+            // Free the task (and its kernel stack) before the lock is
+            // released, so it is no longer counted only once its memory is
+            // given back.
+            let mut tasks = TASKS.lock();
+            tasks.retain(|t| !Arc::ptr_eq(t, &next));
+            drop(next);
         }
     }
 }
