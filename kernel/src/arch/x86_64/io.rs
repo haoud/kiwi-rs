@@ -252,8 +252,8 @@ impl<const P: u16, T: IO, A: ReadAccess> InlinePort<P, T, A> {
     /// Poll a port by repeatedly reading its value and checking if all the
     /// bits specified by the mask are set or clear, depending on the value of
     /// `poll`, until the condition is met. If a timeout is specified, the
-    /// function will return after the specified number of iterations even if the
-    /// condition is not met.
+    /// function will return after the specified number of iterations even if
+    /// the condition is not met.
     ///
     /// If `timeout` is `None`, the function will poll indefinitely until the
     /// condition is met.
@@ -316,10 +316,11 @@ impl<const P: u16, T: IO, A: ReadAccess + WriteAccess> InlinePort<P, T, A> {
     ///
     /// # Safety
     /// This function is unsafe because reading from and writing to a port can
-    /// have side effects that can cause the hardware to do something unexpected,
-    /// including violating memory safety. The caller must ensure that reading
-    /// from and writing to the specified port with the specified value is safe
-    /// and does not cause any unintended consequences.
+    /// have side effects that can cause the hardware to do something
+    /// unexpected, including violating memory safety. The caller must
+    /// ensure that reading from and writing to the specified port with the
+    /// specified value is safe and does not cause any unintended
+    /// consequences.
     pub unsafe fn clear_bits(&self, bits: T) {
         let data = T::read(P);
         T::write(P, data & !bits);
@@ -330,10 +331,11 @@ impl<const P: u16, T: IO, A: ReadAccess + WriteAccess> InlinePort<P, T, A> {
     ///
     /// # Safety
     /// This function is unsafe because reading from and writing to a port can
-    /// have side effects that can cause the hardware to do something unexpected,
-    /// including violating memory safety. The caller must ensure that reading
-    /// from and writing to the specified port with the specified value is safe
-    /// and does not cause any unintended consequences.
+    /// have side effects that can cause the hardware to do something
+    /// unexpected, including violating memory safety. The caller must
+    /// ensure that reading from and writing to the specified port with the
+    /// specified value is safe and does not cause any unintended
+    /// consequences.
     pub unsafe fn set_bits(&self, bits: T) {
         let data = T::read(P);
         T::write(P, data | bits);
@@ -436,8 +438,8 @@ impl<T: IO, A: ReadAccess> Port<T, A> {
     /// Poll a port by repeatedly reading its value and checking if all the
     /// bits specified by the mask are set or clear, depending on the value of
     /// `poll`, until the condition is met. If a timeout is specified, the
-    /// function will return after the specified number of iterations even if the
-    /// condition is not met.
+    /// function will return after the specified number of iterations even if
+    /// the condition is not met.
     ///
     /// If `timeout` is `None`, the function will poll indefinitely until the
     /// condition is met.
@@ -500,10 +502,11 @@ impl<T: IO, A: ReadAccess + WriteAccess> Port<T, A> {
     ///
     /// # Safety
     /// This function is unsafe because reading from and writing to a port can
-    /// have side effects that can cause the hardware to do something unexpected,
-    /// including violating memory safety. The caller must ensure that reading
-    /// from and writing to the specified port with the specified value is safe
-    /// and does not cause any unintended consequences.
+    /// have side effects that can cause the hardware to do something
+    /// unexpected, including violating memory safety. The caller must
+    /// ensure that reading from and writing to the specified port with the
+    /// specified value is safe and does not cause any unintended
+    /// consequences.
     pub unsafe fn clear_bits(&self, bits: T) {
         let data = T::read(self.port);
         T::write(self.port, data & !bits);
@@ -514,10 +517,11 @@ impl<T: IO, A: ReadAccess + WriteAccess> Port<T, A> {
     ///
     /// # Safety
     /// This function is unsafe because reading from and writing to a port can
-    /// have side effects that can cause the hardware to do something unexpected,
-    /// including violating memory safety. The caller must ensure that reading
-    /// from and writing to the specified port with the specified value is safe
-    /// and does not cause any unintended consequences.
+    /// have side effects that can cause the hardware to do something
+    /// unexpected, including violating memory safety. The caller must
+    /// ensure that reading from and writing to the specified port with the
+    /// specified value is safe and does not cause any unintended
+    /// consequences.
     pub unsafe fn set_bits(&self, bits: T) {
         let data = T::read(self.port);
         T::write(self.port, data | bits);

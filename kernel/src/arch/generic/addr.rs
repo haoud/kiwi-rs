@@ -36,8 +36,8 @@ pub trait VirtualSpace: Copy + PartialEq + Eq + PartialOrd + Ord {
 }
 
 /// All physical memory. This is used to represent physical addresses, and the
-/// architecture-dependent code is responsible for implementing the `PhysicalSpace`
-/// trait for this type.
+/// architecture-dependent code is responsible for implementing the
+/// `PhysicalSpace` trait for this type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AllMemory {}
 
@@ -148,8 +148,8 @@ impl<T: VirtualSpace> Virtual<T> {
             .expect("Resulting address is not in the address space")
     }
 
-    /// Align the virtual address down to the nearest multiple of `align`. If the
-    /// address is already aligned, it will be returned unchanged.
+    /// Align the virtual address down to the nearest multiple of `align`. If
+    /// the address is already aligned, it will be returned unchanged.
     ///
     /// # Panics
     /// This function will panic if `align` is not a power of two, or if the
@@ -175,7 +175,8 @@ impl<T: VirtualSpace> Virtual<T> {
     /// Try to align the virtual address up to the nearest multiple of `align`.
     /// If the address is already aligned, it will be returned unchanged. Return
     /// `None` if one or more of the following conditions are true:
-    /// - The resulting address would be outside the virtual address space of `T`.
+    /// - The resulting address would be outside the virtual address space of
+    ///   `T`.
     /// - `align` is not a power of two.
     #[must_use]
     pub const fn try_align_up(&self, align: usize) -> Option<Self> {
@@ -431,8 +432,8 @@ impl<T: PhysicalSpace> Physical<T> {
             .expect("Resulting address is not in the given physical address space")
     }
 
-    /// Align the physical address down to the nearest multiple of `align`. If the
-    /// address is already aligned, it will be returned unchanged.
+    /// Align the physical address down to the nearest multiple of `align`. If
+    /// the address is already aligned, it will be returned unchanged.
     ///
     /// # Panics
     /// This function will panic if `align` is not a power of two, or if the
@@ -458,7 +459,8 @@ impl<T: PhysicalSpace> Physical<T> {
     /// Try to align the physical address up to the nearest multiple of `align`.
     /// If the address is already aligned, it will be returned unchanged. Return
     /// `None` if one or more of the following conditions are true:
-    /// - The resulting address would be outside the physical address space of `T`.
+    /// - The resulting address would be outside the physical address space of
+    ///   `T`.
     /// - `align` is not a power of two.
     #[must_use]
     pub const fn try_align_up(&self, align: usize) -> Option<Self> {
@@ -498,9 +500,9 @@ impl Physical<AllMemory> {
     /// Create a new physical address from a frame index.
     ///
     /// # Panics
-    /// This function will panic if the resulting address is not a valid physical
-    /// address, or if the conversion between the frame index and the physical
-    /// address would overflow.
+    /// This function will panic if the resulting address is not a valid
+    /// physical address, or if the conversion between the frame index and
+    /// the physical address would overflow.
     #[must_use]
     pub const fn from_frame_index(index: usize) -> Self {
         Self::try_from_index(index)

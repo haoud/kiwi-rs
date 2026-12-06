@@ -316,7 +316,8 @@ impl<T, S: Storage<T>> RingBuffer<T, S> {
     }
 
     /// Adds the first `count` free slots to the elements of the ring buffer,
-    /// after they were written through [`free_slices_mut`](Self::free_slices_mut).
+    /// after they were written through
+    /// [`free_slices_mut`](Self::free_slices_mut).
     ///
     /// # Safety
     ///

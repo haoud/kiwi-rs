@@ -33,12 +33,12 @@ pub type HeapSpsc<T> = Spsc<T, Box<[Slot<T>]>>;
 /// without disabling the interrupts. Pushing into a full queue or popping from
 /// an empty one fails immediately.
 ///
-/// Each side is used through a handle, obtained with [`producer`](Self::producer)
-/// or [`consumer`](Self::consumer). There is at most one handle of each side at
-/// a time: asking for a handle while the other one exists fails, so the queue
-/// can be shared freely (e.g. in a `static`). A handle can be kept for a long
-/// time, or obtained again for each operation, which only costs an atomic
-/// swap.
+/// Each side is used through a handle, obtained with
+/// [`producer`](Self::producer) or [`consumer`](Self::consumer). There is at
+/// most one handle of each side at a time: asking for a handle while the other
+/// one exists fails, so the queue can be shared freely (e.g. in a `static`). A
+/// handle can be kept for a long time, or obtained again for each operation,
+/// which only costs an atomic swap.
 ///
 /// The capacity is always a power of two, so that indices are computed with a
 /// mask instead of a division.

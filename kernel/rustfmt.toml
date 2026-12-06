@@ -9,6 +9,10 @@ imports_granularity = "Crate"
 # `std`, then the external crates, then `crate`, `super` and `self`.
 group_imports = "StdExternalCrate"
 
+# Comments are wrapped at 80 columns (`comment_width`), like the rest of the
+# documentation.
+wrap_comments = true
+
 # Already true of the code: keep it that way.
 format_code_in_doc_comments = true
 normalize_doc_attributes = true

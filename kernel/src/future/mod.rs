@@ -85,8 +85,8 @@ mod tests {
         time::duration::Duration,
     };
 
-    /// A future that records how many times it was polled, stores its waker, and
-    /// completes once `complete` is set.
+    /// A future that records how many times it was polled, stores its waker,
+    /// and completes once `complete` is set.
     struct Probe {
         state: Arc<ProbeState>,
     }

@@ -4,10 +4,10 @@
 //! system monitor) lives in the `console` crate, which does not depend on the
 //! kernel. This module only provides the kernel implementations of the
 //! abstractions it needs:
-//! - [`backend::FramebufferBackend`] is a Ratatui backend drawing the cells
-//!   of the terminal on the framebuffer with the embedded Terminus fonts;
-//! - [`input::KeyboardInput`] turns the events of the keyboard driver into
-//!   key presses, using the current keyboard layout;
+//! - [`backend::FramebufferBackend`] is a Ratatui backend drawing the cells of
+//!   the terminal on the framebuffer with the embedded Terminus fonts;
+//! - [`input::KeyboardInput`] turns the events of the keyboard driver into key
+//!   presses, using the current keyboard layout;
 //! - [`input::Interval`] wakes up the console periodically with a timer;
 //! - [`system::KernelSystem`] collects the memory and CPU statistics;
 //! - [`commands`] adds the commands that only make sense in the kernel;

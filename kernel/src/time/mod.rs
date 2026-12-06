@@ -38,9 +38,9 @@ impl TimerFrequency {
     /// frequency as the inverse of the duration.
     ///
     /// # Panics
-    /// Panics if the given duration is less than 100 microseconds or greater than
-    /// 1 second, which should be a reasonable range for most hardware timers and
-    /// is flexible enough for all use cases in the kernel.
+    /// Panics if the given duration is less than 100 microseconds or greater
+    /// than 1 second, which should be a reasonable range for most hardware
+    /// timers and is flexible enough for all use cases in the kernel.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
     pub const fn from_duration(duration: Duration) -> Self {
@@ -67,7 +67,8 @@ impl TimerFrequency {
     }
 }
 
-/// Tests of [`TimerFrequency`]: a timer frequency in Hz, between 1 Hz and 10 kHz.
+/// Tests of [`TimerFrequency`]: a timer frequency in Hz, between 1 Hz and 10
+/// kHz.
 ///
 /// The period of a frequency `f` is `1 / f` seconds, and conversely: the
 /// expected values are computed from this definition. The valid periods are

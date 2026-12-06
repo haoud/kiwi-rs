@@ -624,8 +624,8 @@ mod tests {
             .collect()
     }
 
-    /// Builds a PSF2 font. `table` gives, for each glyph, its UTF-8 Unicode table
-    /// entry (without the terminating 0xFF).
+    /// Builds a PSF2 font. `table` gives, for each glyph, its UTF-8 Unicode
+    /// table entry (without the terminating 0xFF).
     fn psf2(width: u32, height: u32, count: u32, table: Option<&[&[u8]]>) -> &'static [u8] {
         let bytes_per_row = width.div_ceil(8);
         let mut data = Vec::new();

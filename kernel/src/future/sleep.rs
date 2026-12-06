@@ -67,8 +67,8 @@ mod tests {
     /// A generous upper bound for anything that should happen "soon".
     const TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// Returns the time elapsed since `origin` in nanoseconds, to store it in an
-    /// atomic.
+    /// Returns the time elapsed since `origin` in nanoseconds, to store it in
+    /// an atomic.
     fn offset_since(origin: Instant) -> u64 {
         Instant::now().duration_since(origin).as_nanos()
     }

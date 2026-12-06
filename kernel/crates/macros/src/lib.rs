@@ -134,15 +134,15 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// The attribute accepts these options, separated by commas:
 /// - `should_panic`: the test passes only if it panics.
-/// - `should_panic(expected = "...")`: the test passes only if it panics with
-///   a message that contains the given text.
+/// - `should_panic(expected = "...")`: the test passes only if it panics with a
+///   message that contains the given text.
 /// - `ignore`: the test is compiled but not run.
 /// - `fresh_boot`: the test is run alone, in a kernel booted only for it.
 /// - `smp`: the other CPUs keep running while the test runs. Without it, they
 ///   are parked (see `kernel::test::exclusive`).
 /// - `timeout = <seconds>`: the time after which the test is considered stuck
-///   (see `kernel::test::DEFAULT_TIMEOUT`), multiplied on a slow machine by
-///   the factor of `ktest.time_scale` (see `kernel::test::scaled`).
+///   (see `kernel::test::DEFAULT_TIMEOUT`), multiplied on a slow machine by the
+///   factor of `ktest.time_scale` (see `kernel::test::scaled`).
 ///
 /// The macro keeps the function as is and registers a `kernel::test::Test`
 /// describing it with the `#[test_case]` attribute of the unstable

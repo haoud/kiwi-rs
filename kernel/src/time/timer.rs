@@ -20,10 +20,10 @@ use crate::{
 pub type TimerCallback = Box<dyn FnMut(&mut Timer) + Send>;
 
 /// The mode of a timer, which determines whether it is a one-shot timer or a
-/// periodic timer. This will affect the behavior of the timer after its callback
-/// is executed: A one-shot timer will be dropped, while a periodic timer will
-/// be rearmed with a new deadline and registered again with the timer manager to
-/// execute its callback again when it expires.
+/// periodic timer. This will affect the behavior of the timer after its
+/// callback is executed: A one-shot timer will be dropped, while a periodic
+/// timer will be rearmed with a new deadline and registered again with the
+/// timer manager to execute its callback again when it expires.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TimerMode {
     /// A one-shot timer that will execute its callback once when it expires and
@@ -270,9 +270,9 @@ impl Timer {
 not what you want. Use TimerGuard::ignore() to prevent this if you want to drop the \
 guard without cancelling the timer."]
 pub struct TimerGuard {
-    /// The atomic boolean that will be set to false when the timer is cancelled. It is
-    /// shared with the timer and with all the guards that have been cloned from the
-    /// original guard.
+    /// The atomic boolean that will be set to false when the timer is
+    /// cancelled. It is shared with the timer and with all the guards that
+    /// have been cloned from the original guard.
     active: Option<Arc<AtomicBool>>,
 
     /// Set to true if the guard should not cancel the timer when dropped,
@@ -564,8 +564,8 @@ mod tests {
     /// A generous upper bound for anything that should happen "soon".
     const TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// Returns the time elapsed since `origin` in nanoseconds, to store it in an
-    /// atomic.
+    /// Returns the time elapsed since `origin` in nanoseconds, to store it in
+    /// an atomic.
     fn offset_since(origin: Instant) -> u64 {
         Instant::now().duration_since(origin).as_nanos()
     }

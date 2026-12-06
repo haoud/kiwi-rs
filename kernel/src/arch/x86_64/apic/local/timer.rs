@@ -21,8 +21,8 @@ static FREQUENCY: Cell<u32> = Cell::new(0);
 
 /// Calibrate the Local APIC timer.
 ///
-/// This function will measure the frequency of the Local APIC timer by using the
-/// PIT as a reference, and store it for [`schedule_periodic_timer`], which
+/// This function will measure the frequency of the Local APIC timer by using
+/// the PIT as a reference, and store it for [`schedule_periodic_timer`], which
 /// computes the initial count of the timer from it.
 ///
 /// # Safety
