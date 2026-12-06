@@ -8,6 +8,7 @@ use console::{
     theme,
 };
 
+use super::diagnostics;
 use crate::{
     driver::keyboard::layout::{self, Layout},
     scheduler,
@@ -35,6 +36,24 @@ const COMMANDS: &[Command] = &[
         summary: "Load the CPUs with busy threads for a while",
         usage: "<threads> [seconds]",
         handler: stress,
+    },
+    Command {
+        name: "irq",
+        summary: "Display the interrupts handled by each CPU",
+        usage: "",
+        handler: diagnostics::irq,
+    },
+    Command {
+        name: "heap",
+        summary: "Display the usage of the kernel heap by size class",
+        usage: "",
+        handler: diagnostics::heap,
+    },
+    Command {
+        name: "buddy",
+        summary: "Display the free blocks of the physical memory allocator",
+        usage: "",
+        handler: diagnostics::buddy,
     },
     Command {
         name: "keyb",
