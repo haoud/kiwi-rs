@@ -496,8 +496,7 @@ fn select(tests: &[&Test], mut keep: impl FnMut(&Test) -> bool) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::{Truncated, scaled, shuffle};
-    use crate::test::ktest;
-    use crate::time::duration::Duration;
+    use crate::{test::ktest, time::duration::Duration};
     use alloc::vec::Vec;
     use core::fmt::Write;
 

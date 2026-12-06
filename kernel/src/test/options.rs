@@ -145,8 +145,10 @@ impl fmt::Display for Options {
 #[cfg(test)]
 mod tests {
     use super::{MAX_TIME_SCALE, Options};
-    use crate::test::{ShouldPanic, Test, ktest};
-    use crate::time::duration::Duration;
+    use crate::{
+        test::{ShouldPanic, Test, ktest},
+        time::duration::Duration,
+    };
     use alloc::vec::Vec;
 
     fn test(name: &'static str, ignore: bool, fresh_boot: bool) -> Test {

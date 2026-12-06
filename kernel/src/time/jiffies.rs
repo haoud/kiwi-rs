@@ -110,8 +110,11 @@ pub fn jiffies() -> Tick {
 #[cfg(test)]
 mod tests {
     use super::{Tick, jiffies};
-    use crate::test::ktest;
-    use crate::{config, test::wait, time::duration::Duration};
+    use crate::{
+        config,
+        test::{ktest, wait},
+        time::duration::Duration,
+    };
 
     /// Returns `n` ticks after zero.
     fn ticks(n: u64) -> Tick {

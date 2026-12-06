@@ -31,11 +31,13 @@ pub fn in_hhdm(address: Virtual<Kernel>) -> bool {
 /// directions must be consistent.
 #[cfg(test)]
 mod tests {
-    use crate::arch::{
-        addr::{AllMemory, Kernel, Physical, Virtual},
-        page,
+    use crate::{
+        arch::{
+            addr::{AllMemory, Kernel, Physical, Virtual},
+            page,
+        },
+        test::ktest,
     };
-    use crate::test::ktest;
 
     fn physical(address: usize) -> Physical<AllMemory> {
         Physical::new(address)

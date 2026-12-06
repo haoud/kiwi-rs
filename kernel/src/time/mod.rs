@@ -75,8 +75,7 @@ impl TimerFrequency {
 #[cfg(test)]
 mod tests {
     use super::{Duration, TimerFrequency};
-    use crate::config;
-    use crate::test::ktest;
+    use crate::{config, test::ktest};
 
     #[ktest]
     fn period_is_the_inverse_of_the_frequency() {

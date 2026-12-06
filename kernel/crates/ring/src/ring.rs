@@ -556,8 +556,7 @@ impl<T, S: Storage<T>> Drop for Drain<'_, T, S> {
 
 #[cfg(test)]
 mod tests {
-    use core::cell::Cell;
-    use core::mem::MaybeUninit;
+    use core::{cell::Cell, mem::MaybeUninit};
     use std::rc::Rc;
 
     #[cfg(feature = "alloc")]

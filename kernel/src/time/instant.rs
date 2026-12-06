@@ -92,8 +92,10 @@ impl SubAssign<Duration> for Instant {
 #[cfg(test)]
 mod tests {
     use super::Instant;
-    use crate::test::ktest;
-    use crate::time::{duration::Duration, jiffies};
+    use crate::{
+        test::ktest,
+        time::{duration::Duration, jiffies},
+    };
 
     #[ktest]
     fn now_follows_the_tick_counter() {

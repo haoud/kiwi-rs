@@ -1,6 +1,10 @@
 use core::cell::LazyCell;
 
-use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, sync::Arc};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 use macros::per_cpu;
 
 use crate::{
