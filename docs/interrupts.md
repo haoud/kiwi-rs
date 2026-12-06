@@ -55,7 +55,7 @@ fn keyboard_irq(_: &Context) -> IrqStatus {
     // ...
     IrqStatus::Handled
 }
-irq::request(Line::new(1), Handler::function(keyboard_irq))?.never_unloaded();
+irq::request(Line::new(1), "ps2-keyboard", Handler::function(keyboard_irq))?.never_unloaded();
 
 // A driver with a state per device: a closure.
 let device = Arc::new(Device::new());
@@ -69,7 +69,7 @@ let handler = {
         IrqStatus::Handled
     })
 };
-let registration = irq::request(Line::new(11), handler)?;
+let registration = irq::request(Line::new(11), "my-device", handler)?;
 // ...
 drop(registration); // unregisters the handler
 ```
@@ -78,6 +78,12 @@ drop(registration); // unregisters the handler
   system interrupts of ACPI: on a PC, the input pin of the I/O APIC. The ISA
   interrupts are assumed to use the pin of the same number (line 1 is the
   keyboard).
+- **The name** of the handler (e.g. `ps2-keyboard`) only helps debugging:
+  the debug console displays it next to the number of the line, like the name
+  given to `request_irq` in Linux. It is copied into the descriptor of the
+  line, truncated to 24 bytes, so a driver loaded at run time can be unloaded
+  with the text of its name. The descriptor keeps the name of the last handler
+  after it is unregistered, since the statistics of the line are kept too.
 - **`Handler`** is either a plain function (`Handler::Function`), which costs
   nothing more than an indirect call, or a boxed closure
   (`Handler::Closure`, a `Box<dyn Fn>`) that owns or shares the state of its

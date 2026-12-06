@@ -213,7 +213,7 @@ pub unsafe fn setup() -> Result<(), Error> {
     write_config((config - Config::PORT1_CLOCK_DISABLED) | Config::PORT1_IRQ)?;
 
     // The keyboard is never removed: its handler is never unregistered.
-    irq::request(IRQ_LINE, Handler::function(handle_irq))
+    irq::request(IRQ_LINE, "ps2-keyboard", Handler::function(handle_irq))
         .map_err(Error::Interrupt)?
         .never_unloaded();
 

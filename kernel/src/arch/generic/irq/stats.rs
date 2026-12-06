@@ -22,7 +22,10 @@
 //! [`IrqDescriptor::durations`]: super::descriptor::IrqDescriptor::durations
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::{Line, descriptor};
+use super::{
+    Line,
+    descriptor::{self, IrqName},
+};
 use crate::{
     arch,
     config::{MAX_CPUS, TIMER_HZ},
@@ -136,6 +139,10 @@ pub struct Snapshot {
     pub cpu: Option<u8>,
     pub source: Source,
 
+    /// The name of the handler of a line (see [`IrqName`]), empty for a
+    /// system interrupt.
+    pub name: IrqName,
+
     /// The number of interrupts received since the boot.
     pub count: u64,
 
@@ -147,11 +154,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn new(cpu: Option<u8>, source: Source, stats: &DurationStats) -> Option<Self> {
+    fn new(cpu: Option<u8>, source: Source, name: IrqName, stats: &DurationStats) -> Option<Self> {
         let count = stats.count();
         (count > 0).then(|| Self {
             cpu,
             source,
+            name,
             count,
             total_ns: arch::time::cycles_to_nanos(stats.total()),
             max_ns: arch::time::cycles_to_nanos(stats.max()),
@@ -168,13 +176,23 @@ impl Snapshot {
 pub fn snapshot() -> impl Iterator<Item = Snapshot> {
     let system = CPUS.iter().zip(0..=u8::MAX).flat_map(|(stats, cpu)| {
         SystemIrq::ALL.into_iter().filter_map(move |irq| {
-            Snapshot::new(Some(cpu), Source::System(irq), &stats.sources[irq.index()])
+            Snapshot::new(
+                Some(cpu),
+                Source::System(irq),
+                IrqName::EMPTY,
+                &stats.sources[irq.index()],
+            )
         })
     });
     let lines = (0..).take(Line::MAX).filter_map(|number| {
         let line = Line::new(number);
         let descriptor = descriptor::get(line).lock();
-        Snapshot::new(None, Source::Line(line), descriptor.durations())
+        Snapshot::new(
+            None,
+            Source::Line(line),
+            *descriptor.name(),
+            descriptor.durations(),
+        )
     });
     system.chain(lines)
 }
@@ -219,7 +237,16 @@ mod tests {
     use alloc::{format, vec::Vec};
 
     use super::{Snapshot, Source, SystemIrq, snapshot};
-    use crate::{arch::irq::Line, test::ktest};
+    use crate::{
+        arch::{
+            irq::{self, Context, Handler, IrqStatus, Line},
+            target::irq::InterruptFrame,
+        },
+        test::ktest,
+    };
+
+    /// A line that no device of the test machine uses.
+    const UNUSED_LINE: Line = Line::new(5);
 
     #[ktest]
     fn sources_have_a_name() {
@@ -245,6 +272,31 @@ mod tests {
         assert!(timer.count > 0);
         assert!(timer.max_ns > 0);
         assert!(timer.total_ns >= timer.max_ns);
+    }
+
+    #[ktest]
+    fn lines_are_named_by_their_handler() {
+        let frame = InterruptFrame::default();
+        let context = Context::new(Some(UNUSED_LINE), &frame);
+        let registration = irq::request(
+            UNUSED_LINE,
+            "stats-test",
+            Handler::function(|_| IrqStatus::Handled),
+        )
+        .unwrap();
+        irq::handle(UNUSED_LINE, &context);
+        drop(registration);
+
+        let line = snapshot()
+            .find(|irq| irq.source == Source::Line(UNUSED_LINE))
+            .expect("the interrupt of the line is not counted");
+        assert_eq!(line.name.as_str(), "stats-test");
+        assert_eq!(line.cpu, None);
+        assert!(
+            snapshot()
+                .filter(|irq| irq.cpu.is_some())
+                .all(|irq| irq.name.is_empty())
+        );
     }
 
     #[ktest]

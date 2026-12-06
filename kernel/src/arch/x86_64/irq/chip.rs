@@ -210,7 +210,7 @@ mod tests {
                 IrqStatus::Handled
             })
         };
-        let _registration = irq::request(UNUSED_LINE, check).unwrap();
+        let _registration = irq::request(UNUSED_LINE, "test", check).unwrap();
         raise(UNUSED_LINE);
         assert!(wait::until(TIMEOUT, || result.load(Ordering::SeqCst) == 2));
     }
@@ -219,11 +219,11 @@ mod tests {
     fn dropped_registration_is_no_longer_called() {
         let removed = Arc::new(AtomicUsize::new(0));
         let kept = Arc::new(AtomicUsize::new(0));
-        drop(irq::request(UNUSED_LINE, counting(&removed)).unwrap());
+        drop(irq::request(UNUSED_LINE, "test", counting(&removed)).unwrap());
         // The closure of the dropped handler was dropped too.
         assert_eq!(Arc::strong_count(&removed), 1);
 
-        let _registration = irq::request(UNUSED_LINE, counting(&kept)).unwrap();
+        let _registration = irq::request(UNUSED_LINE, "test", counting(&kept)).unwrap();
         raise(UNUSED_LINE);
         assert!(wait::until(TIMEOUT, || kept.load(Ordering::SeqCst) == 1));
         assert_eq!(removed.load(Ordering::SeqCst), 0);
@@ -231,7 +231,7 @@ mod tests {
 
     #[ktest]
     fn vector_of_a_line_is_freed_with_its_registration() {
-        let registration = irq::request(UNUSED_LINE, counting(&Arc::default())).unwrap();
+        let registration = irq::request(UNUSED_LINE, "test", counting(&Arc::default())).unwrap();
         let vector = vector_of(UNUSED_LINE).unwrap();
         assert_eq!(line_of(vector), Some(UNUSED_LINE));
         drop(registration);
@@ -253,7 +253,7 @@ mod tests {
                 IrqStatus::Handled
             })
         };
-        let _registration = irq::request(UNUSED_LINE, handler).unwrap();
+        let _registration = irq::request(UNUSED_LINE, "test", handler).unwrap();
         // The local APIC still delivers the interrupts afterwards: the end of
         // each interrupt was signaled exactly once.
         for expected in 1..=3 {
@@ -268,7 +268,7 @@ mod tests {
         // local APIC would not deliver the interrupts of lower priority, such
         // as the ones of the devices.
         let counter = Arc::new(AtomicUsize::new(0));
-        let _registration = irq::request(UNUSED_LINE, counting(&counter)).unwrap();
+        let _registration = irq::request(UNUSED_LINE, "test", counting(&counter)).unwrap();
         let system = Vector::new(Vector::SYSTEM.start);
         local::send_ipi(IpiDestination::Current, IpiPriority::Fixed, system);
         raise(UNUSED_LINE);

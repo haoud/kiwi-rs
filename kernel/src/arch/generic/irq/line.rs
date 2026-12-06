@@ -105,11 +105,16 @@ impl Drop for Registration {
 /// The handler stays registered until the returned [`Registration`] is
 /// dropped, which disables the line.
 ///
+/// `name` names the handler for debugging (e.g. `ps2-keyboard`), like the
+/// name given to `request_irq` in Linux: the debug console displays it. It is
+/// copied and truncated to [`NAME_MAX`](super::descriptor::NAME_MAX) bytes, so
+/// it does not need to outlive the registration.
+///
 /// # Errors
 /// - [`Error::InvalidLine`] if the line does not exist.
 /// - [`Error::LineBusy`] if the line already has a handler.
 /// - [`Error::NoFreeVector`] if no vector is left for the line.
-pub fn request(line: Line, handler: Handler) -> Result<Registration, Error> {
+pub fn request(line: Line, name: &str, handler: Handler) -> Result<Registration, Error> {
     if line.index().is_none() {
         return Err(Error::InvalidLine);
     }
@@ -122,7 +127,7 @@ pub fn request(line: Line, handler: Handler) -> Result<Registration, Error> {
     // The handler is registered before the line is enabled: an interrupt
     // received right after is handled. If the line cannot be enabled, the
     // handler is dropped with the error, after the lock is released.
-    descriptor.register(handler);
+    descriptor.register(name, handler);
     if let Err(error) = arch::target::irq::activate_line(line) {
         let handler = descriptor.unregister();
         drop(descriptor);
@@ -150,22 +155,22 @@ mod tests {
 
     #[ktest]
     fn line_has_a_single_handler() {
-        let registration = irq::request(UNUSED_LINE, not_mine()).unwrap();
+        let registration = irq::request(UNUSED_LINE, "test", not_mine()).unwrap();
         assert_eq!(registration.line(), UNUSED_LINE);
         assert_eq!(
-            irq::request(UNUSED_LINE, not_mine()).map(|_| ()),
+            irq::request(UNUSED_LINE, "test", not_mine()).map(|_| ()),
             Err(Error::LineBusy)
         );
         // The line can be requested again once its handler is unregistered.
         drop(registration);
-        drop(irq::request(UNUSED_LINE, not_mine()).unwrap());
+        drop(irq::request(UNUSED_LINE, "test", not_mine()).unwrap());
     }
 
     #[ktest]
     fn requesting_a_missing_line_fails() {
         for line in [Line::new(256), Line::new(u32::MAX)] {
             assert_eq!(
-                irq::request(line, not_mine()).map(|_| ()),
+                irq::request(line, "test", not_mine()).map(|_| ()),
                 Err(Error::InvalidLine)
             );
         }
@@ -181,7 +186,7 @@ mod tests {
                 IrqStatus::NotHandled
             })
         };
-        let registration = irq::request(UNUSED_LINE, handler).unwrap();
+        let registration = irq::request(UNUSED_LINE, "test", handler).unwrap();
         assert_eq!(Arc::strong_count(&state), 2);
         drop(registration);
         assert_eq!(Arc::strong_count(&state), 1);
