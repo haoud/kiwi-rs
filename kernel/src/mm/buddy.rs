@@ -681,7 +681,6 @@ fn get_free_list(order: Order) -> &'static Spinlock<FreeList> {
 /// MiB of memory), and the free memory is checked with the page metadata.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{boxed::Box, vec::Vec};
     use core::{iter::Step, ptr::NonNull};
 
@@ -692,6 +691,7 @@ mod tests {
             page,
         },
         mm::page::{Count, Page, metadata},
+        test::ktest,
     };
 
     /// The reference definition of the order of an allocation of `pages` pages.

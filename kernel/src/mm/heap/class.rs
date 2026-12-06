@@ -205,10 +205,10 @@ fn grow(class: SizeClass, list: &mut FreeList) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use core::alloc::Layout;
 
     use super::{COUNT, MAX_SIZE, MIN_SIZE, SizeClass};
+    use crate::test::ktest;
 
     fn layout(size: usize, align: usize) -> Layout {
         Layout::from_size_align(size, align).unwrap()

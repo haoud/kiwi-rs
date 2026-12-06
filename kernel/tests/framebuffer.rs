@@ -16,10 +16,9 @@
 use kernel::{
     arch::framebuffer::{FramebufferInfo, PixelFormat, framebuffer},
     library::lock::spin::Spinlock,
+    test::ktest,
     video::{Font, Framebuffer, Rgb, framebuffer::Error},
 };
-
-use kernel::test::ktest;
 
 kernel::test_harness!();
 

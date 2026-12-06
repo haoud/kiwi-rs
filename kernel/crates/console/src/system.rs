@@ -1,7 +1,6 @@
 //! The information about the system displayed by the console.
-use core::time::Duration;
-
 use alloc::{collections::VecDeque, vec::Vec};
+use core::time::Duration;
 
 use crate::format;
 

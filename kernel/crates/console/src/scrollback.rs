@@ -1,8 +1,8 @@
 //! The output of the console: a bounded list of lines that commands write
 //! into, and that the user can scroll back through.
+use alloc::{collections::VecDeque, vec::Vec};
 use core::fmt;
 
-use alloc::{collections::VecDeque, vec::Vec};
 use ratatui::style::Color;
 
 use crate::theme;

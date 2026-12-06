@@ -69,7 +69,6 @@ pub async fn yield_once() {
 /// - a task can be woken up from any thread.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{collections::BTreeSet, sync::Arc, task::Wake, vec::Vec};
     use core::{
         future::Future,
@@ -79,10 +78,15 @@ mod tests {
     };
 
     use super::{YieldFuture, executor::LocalExecutor, task::Identifier};
-    use crate::{library::lock::spin::Spinlock, scheduler, test::wait, time::duration::Duration};
+    use crate::{
+        library::lock::spin::Spinlock,
+        scheduler,
+        test::{ktest, wait},
+        time::duration::Duration,
+    };
 
-    /// A future that records how many times it was polled, stores its waker, and
-    /// completes once `complete` is set.
+    /// A future that records how many times it was polled, stores its waker,
+    /// and completes once `complete` is set.
     struct Probe {
         state: Arc<ProbeState>,
     }

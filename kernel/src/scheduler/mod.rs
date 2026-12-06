@@ -1,6 +1,6 @@
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::cell::Cell;
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use macros::{init, per_cpu};
 
 use crate::{
@@ -115,8 +115,8 @@ impl TaskSlice {
         self.delta
     }
 
-    /// Returns the time consumed by the task since it was selected to run on this
-    /// CPU.
+    /// Returns the time consumed by the task since it was selected to run on
+    /// this CPU.
     #[must_use]
     pub fn elapsed(&self) -> Duration {
         self.elapsed

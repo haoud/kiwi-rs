@@ -600,10 +600,10 @@ fn synthetic_pixel(ch: char, width: usize, height: usize) -> Option<impl Fn(usiz
 /// (U+2800-U+28FF) blocks.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
     use super::{Error, Font, Glyph};
+    use crate::test::ktest;
 
     const PSF1_MAGIC: [u8; 2] = [0x36, 0x04];
     const PSF2_MAGIC: [u8; 4] = [0x72, 0xB5, 0x4A, 0x86];
@@ -624,8 +624,8 @@ mod tests {
             .collect()
     }
 
-    /// Builds a PSF2 font. `table` gives, for each glyph, its UTF-8 Unicode table
-    /// entry (without the terminating 0xFF).
+    /// Builds a PSF2 font. `table` gives, for each glyph, its UTF-8 Unicode
+    /// table entry (without the terminating 0xFF).
     fn psf2(width: u32, height: u32, count: u32, table: Option<&[&[u8]]>) -> &'static [u8] {
         let bytes_per_row = width.div_ceil(8);
         let mut data = Vec::new();

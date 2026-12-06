@@ -79,8 +79,8 @@ impl Default for TaskStateSegment {
     }
 }
 
-/// The TSS used by the kernel. Each CPU core has its own TSS, so this structure is
-/// not shared between CPU cores.
+/// The TSS used by the kernel. Each CPU core has its own TSS, so this structure
+/// is not shared between CPU cores.
 #[per_cpu]
 static TSS: Spinlock<TaskStateSegment> = Spinlock::new(TaskStateSegment::default());
 

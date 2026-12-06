@@ -1,7 +1,7 @@
-//! The interface between the tests and the QEMU runner (`scripts/qemu-test.sh`):
-//! the `isa-debug-exit` device to stop the virtual machine with an exit code.
-//! The options of the runner are on the command line of the kernel (see
-//! [`super::options`]).
+//! The interface between the tests and the QEMU runner
+//! (`scripts/qemu-test.sh`): the `isa-debug-exit` device to stop the virtual
+//! machine with an exit code. The options of the runner are on the command line
+//! of the kernel (see [`super::options`]).
 
 /// The I/O port of the `isa-debug-exit` device.
 const PORT: u16 = 0xF4;

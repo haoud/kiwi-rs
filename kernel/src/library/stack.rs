@@ -4,9 +4,8 @@
 //!
 //! The memory of a stack is never initialized: the code that runs on it writes
 //! before it reads, so zeroing it would only waste time.
-use core::mem::MaybeUninit;
-
 use alloc::boxed::Box;
+use core::mem::MaybeUninit;
 
 use super::align::{Alignment, Natural};
 
@@ -126,12 +125,11 @@ impl<T, const SIZE: usize, A: Alignment> core::fmt::Debug for Stack<T, SIZE, A> 
 
 #[cfg(test)]
 mod tests {
+    use super::Stack;
     use crate::{
         library::align::{Align, PageAligned},
         test::ktest,
     };
-
-    use super::Stack;
 
     #[ktest]
     fn stack_has_the_alignment_of_its_elements_by_default() {

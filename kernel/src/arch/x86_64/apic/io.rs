@@ -163,9 +163,8 @@ pub unsafe fn setup() {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
-
     use super::IO_APIC;
+    use crate::test::ktest;
 
     #[ktest]
     fn io_apic_has_the_isa_pins() {

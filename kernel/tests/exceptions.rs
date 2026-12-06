@@ -21,9 +21,12 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use kernel::{arch::irq, scheduler, test::wait, time::duration::Duration};
-
-use kernel::test::ktest;
+use kernel::{
+    arch::irq,
+    scheduler,
+    test::{ktest, wait},
+    time::duration::Duration,
+};
 
 kernel::test_harness!();
 

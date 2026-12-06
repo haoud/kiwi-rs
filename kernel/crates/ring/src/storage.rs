@@ -10,10 +10,9 @@
 //!
 //! The trait is sealed: the ring buffers rely on the storage always giving the
 //! same slots, which is guaranteed by these implementations.
-use core::{cell::UnsafeCell, mem::MaybeUninit, ptr};
-
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+use core::{cell::UnsafeCell, mem::MaybeUninit, ptr};
 
 /// A slot of a ring buffer, which may contain an element or not.
 ///

@@ -19,6 +19,8 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use class::SizeClass;
+
 use crate::{
     arch::{
         self,
@@ -26,8 +28,6 @@ use crate::{
     },
     mm::{buddy, page},
 };
-
-use class::SizeClass;
 
 mod cache;
 mod class;
@@ -171,7 +171,6 @@ pub fn statistics() -> HeapStatistics {
 /// null pointer.
 #[cfg(test)]
 mod tests {
-    use crate::test::{ktest, wait};
     use alloc::{boxed::Box, sync::Arc, vec::Vec};
     use core::{
         alloc::Layout,
@@ -179,7 +178,11 @@ mod tests {
     };
 
     use crate::{
-        arch::addr::PAGE_SIZE, library::lock::spin::Spinlock, mm::buddy, time::duration::Duration,
+        arch::addr::PAGE_SIZE,
+        library::lock::spin::Spinlock,
+        mm::buddy,
+        test::{ktest, wait},
+        time::duration::Duration,
     };
 
     #[ktest]

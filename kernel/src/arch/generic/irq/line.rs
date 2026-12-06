@@ -4,9 +4,8 @@
 //! enabled on the interrupt controller of the architecture (`activate_line`)
 //! when its handler is registered, and disabled (`deactivate_line`) when it is
 //! unregistered, both while holding the lock of its descriptor.
-use crate::arch;
-
 use super::{Handler, descriptor};
+use crate::arch;
 
 /// An interrupt line of the platform, numbered like the global system
 /// interrupts of ACPI: on a PC, it is the input pin of the I/O APIC, and the

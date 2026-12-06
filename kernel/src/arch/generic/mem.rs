@@ -186,11 +186,13 @@ impl MemoryKind {
 /// with well-formed regions (`start <= end`).
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::vec::Vec;
 
     use super::{MemoryKind, MemoryMap, Region};
-    use crate::arch::addr::{AllMemory, PAGE_SIZE, Physical};
+    use crate::{
+        arch::addr::{AllMemory, PAGE_SIZE, Physical},
+        test::ktest,
+    };
 
     fn region(start: usize, end: usize, kind: MemoryKind) -> Region {
         Region {
@@ -230,8 +232,8 @@ mod tests {
         assert_eq!(map.last_regular_address.as_usize(), 0);
     }
 
-    /// A memory map similar to the one of a PC, with an odd free region that does
-    /// not contain a whole page.
+    /// A memory map similar to the one of a PC, with an odd free region that
+    /// does not contain a whole page.
     fn memory_map() -> MemoryMap {
         let mut map = MemoryMap::empty();
         map.regions

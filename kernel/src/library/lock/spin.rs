@@ -104,8 +104,8 @@ impl<T: ?Sized> Spinlock<T> {
     /// - an interrupt handler cannot try to take a lock already held by the
     ///   code it interrupted on the same CPU, which would deadlock;
     /// - a thread cannot be preempted by the timer while it holds a lock: the
-    ///   scheduler of the same CPU would otherwise wait forever for a lock
-    ///   held by the suspended thread.
+    ///   scheduler of the same CPU would otherwise wait forever for a lock held
+    ///   by the suspended thread.
     ///
     /// If the lock is currently held by another CPU, this method will loop
     /// until the lock becomes available, wasting precious CPU cycles in the
@@ -222,7 +222,6 @@ impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
 /// `spin_unlock_irqrestore` in Linux.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{format, sync::Arc, vec};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -230,7 +229,7 @@ mod tests {
     use crate::{
         arch::{irq, smp},
         scheduler,
-        test::wait,
+        test::{ktest, wait},
         time::duration::Duration,
     };
 

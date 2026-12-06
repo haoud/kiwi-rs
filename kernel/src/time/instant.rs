@@ -30,8 +30,8 @@ impl Instant {
 
     /// Returns the duration that has elapsed since this `Instant`. This is a
     /// simple wrapper around the `Instant::now()` function that calculates the
-    /// difference between the current time and this `Instant` to get the elapsed
-    /// duration.
+    /// difference between the current time and this `Instant` to get the
+    /// elapsed duration.
     #[must_use]
     pub fn elapsed(&self) -> Duration {
         Instant::now() - *self
@@ -92,8 +92,10 @@ impl SubAssign<Duration> for Instant {
 #[cfg(test)]
 mod tests {
     use super::Instant;
-    use crate::test::ktest;
-    use crate::time::{duration::Duration, jiffies};
+    use crate::{
+        test::ktest,
+        time::{duration::Duration, jiffies},
+    };
 
     #[ktest]
     fn now_follows_the_tick_counter() {

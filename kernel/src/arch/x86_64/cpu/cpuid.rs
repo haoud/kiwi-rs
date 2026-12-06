@@ -1,5 +1,6 @@
-use bitflags::bitflags;
 use core::arch::x86_64::CpuidResult;
+
+use bitflags::bitflags;
 
 pub type Result = CpuidResult;
 

@@ -229,9 +229,9 @@ impl MemoryPanel {
         render_key_value("physical", &value, area, buf);
     }
 
-    /// Draws the memory used by the kernel on one row: the share of the physical
-    /// memory that it represents, then the number of bytes, aligned with the
-    /// one of the physical memory.
+    /// Draws the memory used by the kernel on one row: the share of the
+    /// physical memory that it represents, then the number of bytes,
+    /// aligned with the one of the physical memory.
     fn render_kernel(usage: MemoryUsage, area: Rect, buf: &mut Buffer) {
         let value = Line::from(vec_spans([
             Span::styled(

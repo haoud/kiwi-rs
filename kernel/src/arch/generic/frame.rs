@@ -184,11 +184,13 @@ impl Step for Frame {
 /// indexes. The index of a frame is its address divided by the page size.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{format, vec::Vec};
 
     use super::{Frame, Index};
-    use crate::arch::addr::{AllMemory, PAGE_SIZE, Physical};
+    use crate::{
+        arch::addr::{AllMemory, PAGE_SIZE, Physical},
+        test::ktest,
+    };
 
     fn physical(address: usize) -> Physical<AllMemory> {
         Physical::new(address)

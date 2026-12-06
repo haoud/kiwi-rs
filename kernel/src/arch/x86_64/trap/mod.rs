@@ -425,13 +425,13 @@ fn fault(vector: u8, frame: &InterruptFrame) -> TrapExit {
 
 /// Returns true if the fault saved in the frame occurred in a kernel thread
 /// that can be killed without endangering the rest of the kernel:
-/// - A thread was running on the current CPU (its saved kernel stack pointer
-///   is not zero), in kernel mode.
+/// - A thread was running on the current CPU (its saved kernel stack pointer is
+///   not zero), in kernel mode.
 /// - The interrupts were enabled. Otherwise, the thread may hold a spinlock
 ///   (which disables the interrupts), be in a section that must not be
-///   interrupted, or the fault occurred in an interrupt handler (that runs
-///   with the interrupts disabled): the kernel cannot know which locks would
-///   never be released, nor which state would be left inconsistent.
+///   interrupted, or the fault occurred in an interrupt handler (that runs with
+///   the interrupts disabled): the kernel cannot know which locks would never
+///   be released, nor which state would be left inconsistent.
 ///
 /// The resources owned by a killed thread (its closure, the memory it
 /// allocated...) are leaked, since the kernel cannot unwind its stack.
@@ -443,9 +443,8 @@ fn is_killable_thread(frame: &InterruptFrame) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
-
     use super::Exception;
+    use crate::test::ktest;
 
     #[ktest]
     fn exception_vector_round_trips() {

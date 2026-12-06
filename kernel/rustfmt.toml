@@ -1,0 +1,20 @@
+# Formatting of the kernel and of its crates. The kernel builds with a nightly
+# toolchain (see rust-toolchain.toml), so the unstable options are available.
+# `make lint` and the continuous integration check it with `cargo fmt --check`.
+
+# One `use` per crate: `use core::{cell::Cell, mem::MaybeUninit};`
+imports_granularity = "Crate"
+
+# Imports in three groups, separated by a blank line: `core`, `alloc` and
+# `std`, then the external crates, then `crate`, `super` and `self`.
+group_imports = "StdExternalCrate"
+
+# Comments are wrapped at 80 columns (`comment_width`), like the rest of the
+# documentation.
+wrap_comments = true
+
+# Already true of the code: keep it that way.
+format_code_in_doc_comments = true
+normalize_doc_attributes = true
+use_field_init_shorthand = true
+use_try_shorthand = true

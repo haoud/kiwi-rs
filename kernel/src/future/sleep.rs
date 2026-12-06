@@ -56,20 +56,19 @@ pub fn sleep(duration: Duration) -> Sleep {
 /// and never before.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::sync::Arc;
     use core::sync::atomic::{AtomicU64, Ordering};
 
     use crate::{
-        test::wait,
+        test::{ktest, wait},
         time::{duration::Duration, instant::Instant},
     };
 
     /// A generous upper bound for anything that should happen "soon".
     const TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// Returns the time elapsed since `origin` in nanoseconds, to store it in an
-    /// atomic.
+    /// Returns the time elapsed since `origin` in nanoseconds, to store it in
+    /// an atomic.
     fn offset_since(origin: Instant) -> u64 {
         Instant::now().duration_since(origin).as_nanos()
     }

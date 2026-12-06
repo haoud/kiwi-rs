@@ -2,10 +2,10 @@
 //! circular buffer, that never allocate memory after their creation.
 //!
 //! Two kinds of ring buffers are provided:
-//! - [`RingBuffer`]: accessed through `&mut self` by a single owner, or
-//!   behind a lock. It offers the richest API: access by position,
-//!   iterators, overwriting of the oldest elements, and direct access to its
-//!   contents and its free slots as slices.
+//! - [`RingBuffer`]: accessed through `&mut self` by a single owner, or behind
+//!   a lock. It offers the richest API: access by position, iterators,
+//!   overwriting of the oldest elements, and direct access to its contents and
+//!   its free slots as slices.
 //! - [`Spsc`]: shared between a single producer and a single consumer, which
 //!   never take a lock nor wait for each other. It is meant to pass data
 //!   between an interrupt handler and a task, or between two processors.

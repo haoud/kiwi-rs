@@ -1,6 +1,5 @@
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::future::{self, executor::LocalExecutor};
 

@@ -9,11 +9,10 @@
 //!   [`Registration`]), and calls it ([`handle`]).
 //! - The architecture receives the interrupts, finds their line and calls
 //!   [`handle`]. Like the other modules of `arch`, this module calls the
-//!   functions of the architecture in `arch::target::irq`, which are listed
-//!   in `docs/interrupts.md`: `check_line`, `activate_line` and
-//!   `deactivate_line` for the lines, `end_of_interrupt`, and
-//!   `instruction_pointer` and `from_user` for the state of the interrupted
-//!   code (`Frame`).
+//!   functions of the architecture in `arch::target::irq`, which are listed in
+//!   `docs/interrupts.md`: `check_line`, `activate_line` and `deactivate_line`
+//!   for the lines, `end_of_interrupt`, and `instruction_pointer` and
+//!   `from_user` for the state of the interrupted code (`Frame`).
 //!
 //! See `docs/interrupts.md`.
 pub mod context;

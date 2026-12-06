@@ -1,8 +1,7 @@
 //! A ring buffer accessed by a single owner: see [`RingBuffer`].
-use core::{fmt, iter::FusedIterator, marker::PhantomData, mem::MaybeUninit, ptr, slice};
-
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+use core::{fmt, iter::FusedIterator, marker::PhantomData, mem::MaybeUninit, ptr, slice};
 
 use crate::storage::{self, Array, Slot, Storage};
 
@@ -317,7 +316,8 @@ impl<T, S: Storage<T>> RingBuffer<T, S> {
     }
 
     /// Adds the first `count` free slots to the elements of the ring buffer,
-    /// after they were written through [`free_slices_mut`](Self::free_slices_mut).
+    /// after they were written through
+    /// [`free_slices_mut`](Self::free_slices_mut).
     ///
     /// # Safety
     ///
@@ -556,8 +556,7 @@ impl<T, S: Storage<T>> Drop for Drain<'_, T, S> {
 
 #[cfg(test)]
 mod tests {
-    use core::cell::Cell;
-    use core::mem::MaybeUninit;
+    use core::{cell::Cell, mem::MaybeUninit};
     use std::rc::Rc;
 
     #[cfg(feature = "alloc")]

@@ -20,7 +20,6 @@ pub mod vector;
 
 pub use chip::{activate_line, check_line, deactivate_line};
 pub use vector::Vector;
-
 /// The saved state of the code interrupted by an interrupt, re-exported here
 /// so that the arch-neutral code can name it through `arch::target::irq`.
 pub use x86_64::cpu::InterruptFrame;

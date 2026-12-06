@@ -511,13 +511,13 @@ pub fn metadata() -> &'static MetadataTable {
 /// it can no longer be freed, which leaks it but prevents a use-after-free.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::format;
 
     use super::{Count, Page, UsageMetadata};
     use crate::{
         arch::addr::{AllMemory, PAGE_SIZE, Physical},
         mm::buddy::Order,
+        test::ktest,
     };
 
     #[ktest]

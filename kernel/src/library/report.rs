@@ -109,9 +109,8 @@ impl ReportLimit {
 mod tests {
     use alloc::{string::ToString, vec::Vec};
 
-    use crate::test::ktest;
-
     use super::{Report, ReportLimit};
+    use crate::test::ktest;
 
     #[ktest]
     fn only_the_first_occurrences_are_reported() {
