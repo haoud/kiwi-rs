@@ -9,8 +9,9 @@ Kiwi follows the usual organization of the Rust tests:
 
 Since the kernel cannot run on the host, both kinds of tests run in the real
 kernel, booted in QEMU without any graphical interface. Only the crates that do
-not depend on the kernel, such as the debug console (`kernel/crates/console`),
-are tested on the host with the standard test harness.
+not depend on the kernel, such as the debug console (`kernel/crates/console`)
+and the ring buffers (`kernel/crates/ring`), are tested on the host with the
+standard test harness.
 
 ## Running the tests
 
@@ -25,8 +26,9 @@ From the root of the repository:
 | `make test`                | All the tests below, except the release build             |
 | `make test-kernel`         | Unit and integration tests of the kernel in QEMU, unoptimized, with overflow checks and debug assertions |
 | `make test-kernel-release` | The same tests with the optimizations of the real kernel  |
-| `make test-crates`         | The tests of all these crates (`make test-console`)       |
+| `make test-crates`         | The tests of all these crates (`make test-console`, `make test-ring`) |
 | `make test-console`        | Unit tests of the console crate, on the host (`scripts/test-crate.sh console`) |
+| `make test-ring`           | Unit tests of the ring buffer crate, on the host (`scripts/test-crate.sh ring --all-features`) |
 
 `make test-kernel` runs `scripts/test-kernel.sh`: it builds all the test
 binaries without displaying the output of Cargo (only shown if the build

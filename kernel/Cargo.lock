@@ -211,6 +211,7 @@ dependencies = [
  "log",
  "macros",
  "pc-keyboard",
+ "ring",
  "static_assertions",
  "usize_cast",
  "zerocopy",
@@ -329,6 +330,10 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
 ]
+
+[[package]]
+name = "ring"
+version = "0.1.0"
 
 [[package]]
 name = "rustversion"

@@ -20,11 +20,13 @@ bench = false
 members = [
     "crates/console",
     "crates/macros",
+    "crates/ring",
 ]
 
 [workspace.dependencies]
 console = { path = "crates/console" }
 macros = { path = "crates/macros" }
+ring = { path = "crates/ring" }
 
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 arrayvec = { version = "0.7", default-features = false }
@@ -52,6 +54,7 @@ bitflags = { workspace = true }
 zerocopy = { workspace = true }
 console = { workspace = true, optional = true }
 macros = { workspace = true }
+ring = { workspace = true, features = ["alloc"] }
 log = { workspace = true }
 
 # Scancode decoding and keyboard layouts

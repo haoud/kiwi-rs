@@ -1,0 +1,16 @@
+[package]
+name = "ring"
+version = "0.1.0"
+edition = "2024"
+
+# This crate must stay independent from the kernel: it only depends on `core`
+# (and `alloc` with the `alloc` feature), so that it can be reused anywhere,
+# including in userspace.
+[dependencies]
+
+[features]
+# The ring buffers whose storage is allocated on the heap.
+alloc = []
+
+[lints]
+workspace = true

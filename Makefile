@@ -48,6 +48,7 @@ test-kernel-release:
 test-crates:
 	@status=0; \
 	$(MAKE) test-console || status=1; \
+	$(MAKE) test-ring || status=1; \
 	exit $$status
 
 # Run the tests of the console crate on the host. Only a summary is displayed,
@@ -55,9 +56,14 @@ test-crates:
 test-console:
 	@TOOLCHAIN=$(TOOLCHAIN) ./scripts/test-crate.sh console
 
+# Run the tests of the ring buffer crate on the host, with all its features.
+# Only a summary is displayed, unless a test fails.
+test-ring:
+	@TOOLCHAIN=$(TOOLCHAIN) ./scripts/test-crate.sh ring --all-features
+
 # Check the formatting and the lints of all the code (kernel with and without
-# the debug console, tests, procedural macros and console crate). Any clippy
-# warning is turned into an error, like in the continuous integration.
+# the debug console, tests, procedural macros, console and ring crates). Any
+# clippy warning is turned into an error, like in the continuous integration.
 lint:
 	cd kernel && cargo fmt --all -- --check
 	cd kernel && cargo clippy -- -D warnings
@@ -66,6 +72,8 @@ lint:
 	cd kernel && cargo clippy -p macros -- -D warnings
 	cargo +$(TOOLCHAIN) clippy --manifest-path kernel/crates/console/Cargo.toml \
 		--all-targets -- -D warnings
+	cargo +$(TOOLCHAIN) clippy --manifest-path kernel/crates/ring/Cargo.toml \
+		--all-targets --all-features -- -D warnings
 
 # Clean the intermediate build files
 clean:
