@@ -232,6 +232,9 @@ comment.
 
 The documentation is written in English.
 
+The rules of the project (code, tests, commits) are in
+[AGENTS.md](AGENTS.md), which coding agents read too.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## License
