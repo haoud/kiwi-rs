@@ -600,10 +600,10 @@ fn synthetic_pixel(ch: char, width: usize, height: usize) -> Option<impl Fn(usiz
 /// (U+2800-U+28FF) blocks.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
     use super::{Error, Font, Glyph};
+    use crate::test::ktest;
 
     const PSF1_MAGIC: [u8; 2] = [0x36, 0x04];
     const PSF2_MAGIC: [u8; 4] = [0x72, 0xB5, 0x4A, 0x86];

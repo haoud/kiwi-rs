@@ -17,11 +17,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use kernel::{
     arch::{irq, smp},
     config,
-    test::wait,
+    test::{ktest, wait},
     time::{duration::Duration, timer},
 };
-
-use kernel::test::ktest;
 
 kernel::test_harness!();
 

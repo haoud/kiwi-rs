@@ -222,7 +222,6 @@ impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
 /// `spin_unlock_irqrestore` in Linux.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{format, sync::Arc, vec};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -230,7 +229,7 @@ mod tests {
     use crate::{
         arch::{irq, smp},
         scheduler,
-        test::wait,
+        test::{ktest, wait},
         time::duration::Duration,
     };
 

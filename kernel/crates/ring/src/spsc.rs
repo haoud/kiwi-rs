@@ -1,5 +1,7 @@
 //! A lock-free ring buffer with a single producer and a single consumer: see
 //! [`Spsc`].
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
 use core::{
     cell::{Cell, UnsafeCell},
     fmt,
@@ -9,9 +11,6 @@ use core::{
     ptr,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-
-#[cfg(feature = "alloc")]
-use alloc::boxed::Box;
 
 use crate::{
     ring::{copy_in, copy_out},

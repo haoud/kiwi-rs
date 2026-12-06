@@ -1,6 +1,6 @@
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::cell::Cell;
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use macros::{init, per_cpu};
 
 use crate::{

@@ -43,10 +43,9 @@ use core::{
     sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
-use crate::time::{duration::Duration, jiffies};
-
 pub use macros::ktest;
 
+use crate::time::{duration::Duration, jiffies};
 pub use crate::{expect, expect_eq, expect_ne};
 
 pub mod exclusive;
@@ -495,10 +494,11 @@ fn select(tests: &[&Test], mut keep: impl FnMut(&Test) -> bool) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Truncated, scaled, shuffle};
-    use crate::{test::ktest, time::duration::Duration};
     use alloc::vec::Vec;
     use core::fmt::Write;
+
+    use super::{Truncated, scaled, shuffle};
+    use crate::{test::ktest, time::duration::Duration};
 
     /// The factor is 1 unless the tests are run with `ktest.time_scale`: the
     /// expected value follows it, without changing it for the other tests.
@@ -547,14 +547,15 @@ mod tests {
 
     #[ktest]
     fn other_cpus_are_parked_during_a_test() {
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
         use crate::{
             arch::{irq, smp},
             scheduler,
             test::wait,
             time::{duration::Duration, instant::Instant},
         };
-        use alloc::sync::Arc;
-        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
         // Busy threads, more than processors: they can only run on the CPU
         // that stays awake.

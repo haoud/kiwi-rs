@@ -368,13 +368,14 @@ impl fmt::Display for ExceptionReport<'_> {
 mod tests {
     use alloc::{format, string::ToString};
 
+    use super::{Backtrace, DescriptorTable, ExceptionReport, PageFaultError, SelectorError};
     use crate::{
-        arch::x86_64::cpu::{InterruptFrame, Register},
+        arch::x86_64::{
+            cpu::{InterruptFrame, Register},
+            trap::Exception,
+        },
         test::ktest,
     };
-
-    use super::{Backtrace, DescriptorTable, ExceptionReport, PageFaultError, SelectorError};
-    use crate::arch::x86_64::trap::Exception;
 
     #[ktest]
     fn selector_error_is_decoded() {

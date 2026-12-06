@@ -56,12 +56,11 @@ pub fn sleep(duration: Duration) -> Sleep {
 /// and never before.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::sync::Arc;
     use core::sync::atomic::{AtomicU64, Ordering};
 
     use crate::{
-        test::wait,
+        test::{ktest, wait},
         time::{duration::Duration, instant::Instant},
     };
 

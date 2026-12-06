@@ -6,9 +6,9 @@
 //! - the shell, with the output of the commands and the prompt;
 //! - the sidebar on the right of the shell, a stack of [`Panel`]s;
 //! - a footer, with the main keyboard shortcuts.
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::poll_fn, task::Poll};
 
-use alloc::{boxed::Box, format, string::String, vec::Vec};
 use ratatui::{
     Frame, Terminal,
     backend::Backend,

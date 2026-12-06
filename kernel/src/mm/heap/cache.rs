@@ -20,9 +20,8 @@ use core::{
 use arrayvec::ArrayVec;
 use macros::per_cpu;
 
-use crate::{arch::irq, config::MAX_CPUS};
-
 use super::class::{self, SizeClass};
+use crate::{arch::irq, config::MAX_CPUS};
 
 /// The maximum number of free objects kept by a CPU for each size class. A CPU
 /// keeps at most `CAPACITY * (16 + 32 + ... + 2048)` bytes, about 128 KiB.

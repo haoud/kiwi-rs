@@ -15,11 +15,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use kernel::{
     arch::{irq, smp},
     future, scheduler,
-    test::wait,
+    test::{ktest, wait},
     time::duration::Duration,
 };
-
-use kernel::test::ktest;
 
 kernel::test_harness!();
 

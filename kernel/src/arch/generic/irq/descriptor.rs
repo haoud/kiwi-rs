@@ -13,9 +13,8 @@
 //! that the next ones of the line will not be: a line stuck active, or a
 //! device that is not configured, would otherwise flood the log, and freeze
 //! the CPU that receives the interrupts.
-use crate::library::{lock::spin::Spinlock, report::ReportLimit};
-
 use super::{Context, Handler, IrqStatus, Line};
+use crate::library::{lock::spin::Spinlock, report::ReportLimit};
 
 /// The number of unclaimed interrupts of a line that are logged, from the
 /// registration of its handler.
@@ -131,6 +130,7 @@ pub fn handle(line: Line, context: &Context) {
 
 #[cfg(test)]
 mod tests {
+    use super::{IrqDescriptor, get, handle};
     use crate::{
         arch::{
             irq::{self, Context, Handler, IrqStatus, Line},
@@ -138,8 +138,6 @@ mod tests {
         },
         test::ktest,
     };
-
-    use super::{IrqDescriptor, get, handle};
 
     /// A line that no device of the test machine uses.
     const UNUSED_LINE: Line = Line::new(5);

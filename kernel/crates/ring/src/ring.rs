@@ -1,8 +1,7 @@
 //! A ring buffer accessed by a single owner: see [`RingBuffer`].
-use core::{fmt, iter::FusedIterator, marker::PhantomData, mem::MaybeUninit, ptr, slice};
-
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
+use core::{fmt, iter::FusedIterator, marker::PhantomData, mem::MaybeUninit, ptr, slice};
 
 use crate::storage::{self, Array, Slot, Storage};
 

@@ -17,6 +17,7 @@
 //! started it: it sleeps until a key is pressed or its refresh period elapses,
 //! so it does not need a dedicated thread and costs nothing when idle.
 use alloc::boxed::Box;
+
 use console::{Console, panel::HexDumpPanel};
 
 use crate::{

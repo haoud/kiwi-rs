@@ -443,9 +443,8 @@ fn is_killable_thread(frame: &InterruptFrame) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
-
     use super::Exception;
+    use crate::test::ktest;
 
     #[ktest]
     fn exception_vector_round_trips() {

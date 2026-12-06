@@ -5,6 +5,10 @@
 # One `use` per crate: `use core::{cell::Cell, mem::MaybeUninit};`
 imports_granularity = "Crate"
 
+# Imports in three groups, separated by a blank line: `core`, `alloc` and
+# `std`, then the external crates, then `crate`, `super` and `self`.
+group_imports = "StdExternalCrate"
+
 # Already true of the code: keep it that way.
 format_code_in_doc_comments = true
 normalize_doc_attributes = true

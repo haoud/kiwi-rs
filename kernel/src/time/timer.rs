@@ -1,6 +1,6 @@
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use macros::{init, per_cpu};
 
 use crate::{
@@ -550,7 +550,6 @@ pub fn handle_expired_timers() {
 /// clock of the kernel, driven by the timer interrupts.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{boxed::Box, sync::Arc, vec::Vec};
     use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -558,7 +557,7 @@ mod tests {
     use crate::{
         arch::{irq, smp},
         library::lock::spin::Spinlock,
-        test::wait,
+        test::{ktest, wait},
         time::{self, duration::Duration, instant::Instant},
     };
 

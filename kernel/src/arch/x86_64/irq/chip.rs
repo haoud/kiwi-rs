@@ -11,6 +11,7 @@
 //! TODO: Read the address of the I/O APICs and the interrupt source overrides
 //! from the ACPI tables (MADT), to support several I/O APICs and the ISA
 //! interrupts that are not wired to the pin of the same number.
+use super::vector::Vector;
 use crate::{
     arch::{
         irq::{Error, Line},
@@ -18,8 +19,6 @@ use crate::{
     },
     library::lock::spin::Spinlock,
 };
-
-use super::vector::Vector;
 
 /// An input pin of the I/O APIC that exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -162,6 +161,7 @@ mod tests {
     use alloc::{sync::Arc, vec::Vec};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::{Vectors, line_of, vector_of};
     use crate::{
         arch::{
             irq::{self, Context, Error, Handler, IrqStatus, Line},
@@ -173,8 +173,6 @@ mod tests {
         test::{ktest, wait},
         time::duration::Duration,
     };
-
-    use super::{Vectors, line_of, vector_of};
 
     const TIMEOUT: Duration = Duration::from_millis(500);
 

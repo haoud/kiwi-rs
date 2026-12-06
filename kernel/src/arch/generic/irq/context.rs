@@ -1,9 +1,8 @@
 //! The context of an interrupt, given to its handler.
 use core::cell::Cell;
 
-use crate::arch::{self, target::irq::InterruptFrame};
-
 use super::Line;
+use crate::arch::{self, target::irq::InterruptFrame};
 
 /// The context of an interrupt, given to its handler: what was interrupted,
 /// and whether the end of the interrupt was already signaled.

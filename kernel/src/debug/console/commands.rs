@@ -1,7 +1,7 @@
 //! The commands of the console that are specific to the kernel.
+use alloc::format;
 use core::fmt::Write;
 
-use alloc::format;
 use console::{
     Console,
     command::{self, Command, Context, Error},

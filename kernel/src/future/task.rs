@@ -1,9 +1,8 @@
+use alloc::{boxed::Box, sync::Arc};
 use core::{
     pin::Pin,
     sync::atomic::{AtomicUsize, Ordering},
 };
-
-use alloc::{boxed::Box, sync::Arc};
 
 use crate::future::{executor::LocalExecutor, waker::LocalWaker};
 

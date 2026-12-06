@@ -1,6 +1,5 @@
-use core::ptr::NonNull;
-
 use alloc::boxed::Box;
+use core::ptr::NonNull;
 
 use crate::{
     arch::x86_64::{

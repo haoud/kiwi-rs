@@ -57,7 +57,6 @@ pub async fn next_event() -> KeyEvent {
 /// an event when an event is pushed. No key is pressed during the tests.
 #[cfg(test)]
 mod tests {
-    use crate::test::ktest;
     use alloc::{sync::Arc, task::Wake, vec::Vec};
     use core::{
         sync::atomic::{AtomicUsize, Ordering},
@@ -65,6 +64,7 @@ mod tests {
     };
 
     use super::{KeyCode, KeyEvent, KeyState};
+    use crate::test::ktest;
 
     /// A waker counting how many times it was woken up.
     struct CountingWaker(AtomicUsize);

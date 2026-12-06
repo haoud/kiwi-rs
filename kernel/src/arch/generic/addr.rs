@@ -681,13 +681,13 @@ const fn try_align_up(addr: usize, align: usize) -> Option<usize> {
 /// 4 KiB.
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
-    use crate::test::ktest;
     use alloc::format;
 
     use super::{
         AllMemory, InvalidVirtual, Kernel, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE, Physical, User,
         Virtual, VirtualAddress,
     };
+    use crate::test::ktest;
 
     const USER_MAX: usize = 0x0000_7FFF_FFFF_FFFF;
     const KERNEL_MIN: usize = 0xFFFF_8000_0000_0000;

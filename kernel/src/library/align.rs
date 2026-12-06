@@ -138,9 +138,8 @@ mod sealed {
 
 #[cfg(test)]
 mod tests {
-    use crate::{arch, test::ktest};
-
     use super::{Align, Alignment, CacheLineAligned, Natural, PageAligned};
+    use crate::{arch, test::ktest};
 
     /// A type whose alignment is set by a marker.
     #[repr(C)]
