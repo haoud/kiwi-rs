@@ -131,60 +131,6 @@ impl Timer {
         }
     }
 
-    /// Consumes this timer and executes its callback, without checking whether
-    /// the timer has expired or is still active.
-    pub fn run_callback(mut self) {
-        if let Some(mut callback) = self.callback.take() {
-            if !self.guard.is_active() {
-                return;
-            }
-            self.handled_at = Some(Instant::now());
-
-            if let TimerMode::Periodic(period) = self.mode {
-                // The deadlines that passed while the timer was waiting to be
-                // handled are skipped: the callback is told how many of them
-                // were missed instead of being run once for each of them.
-                self.missed = self.lateness().as_nanos() / period.as_nanos();
-
-                // A periodic timer stays active while its callback runs, so
-                // that the callback (or anyone else) can cancel it by dropping
-                // one of its guards: it is only registered again if it is
-                // still active afterwards.
-                (callback)(&mut self);
-                self.handled_at = None;
-                if self.guard.is_active() {
-                    // Keep the original phase: the next deadline is the first
-                    // one of the periodic sequence that is still to come, even
-                    // if the callback itself took more than a period.
-                    let now = Instant::now();
-                    self.deadline += period;
-                    if self.deadline <= now {
-                        let late = now.duration_since(self.deadline).as_nanos();
-                        let missed = late / period.as_nanos() + 1;
-                        self.deadline += Duration::from_nanos(missed * period.as_nanos());
-                    }
-                    self.callback = Some(callback);
-                    register(self).ignore();
-                }
-            } else {
-                self.guard.cancel();
-                (callback)(&mut self);
-                self.handled_at = None;
-                if self.guard.is_active() {
-                    // If the timer guard is still active after running the
-                    // callback, it means that the timer was rearmed by the
-                    // callback, so we need to register it again with the timer
-                    // manager to ensure that it will be executed again when it
-                    // expires
-                    self.callback = Some(callback);
-                    register(self).ignore();
-                }
-            }
-        } else {
-            log::warn!("Called run_callback on a timer with no callback !");
-        }
-    }
-
     /// Returns how long after its deadline the timer is handled, or zero if its
     /// deadline is still to come. In a callback, this is the delay between the
     /// deadline of the timer and the start of the callback, caused by the
@@ -251,6 +197,67 @@ impl Timer {
     #[must_use]
     pub fn active(&self) -> bool {
         self.guard.is_active()
+    }
+
+    /// Consumes this timer and executes its callback, without checking whether
+    /// the timer has expired. Nothing is done if the timer is not active.
+    ///
+    /// Returns the timer if it must be registered again: a periodic timer that
+    /// is still active after its callback (with its next deadline), or a
+    /// one-shot timer rearmed by its callback. It is the timer manager that ran
+    /// the timer that registers it again, so that a timer never leaves the
+    /// manager it was registered with.
+    #[must_use]
+    fn run_callback(mut self) -> Option<Self> {
+        if !self.guard.is_active() {
+            return None;
+        }
+
+        if let Some(mut callback) = self.callback.take() {
+            self.handled_at = Some(Instant::now());
+            if let TimerMode::Periodic(period) = self.mode {
+                // The deadlines that passed while the timer was waiting to be
+                // handled are skipped: the callback is told how many of them
+                // were missed instead of being run once for each of them.
+                self.missed = self.lateness().as_nanos() / period.as_nanos();
+
+                // A periodic timer stays active while its callback runs, so
+                // that the callback (or anyone else) can cancel it by dropping
+                // one of its guards: it is only registered again if it is
+                // still active afterwards.
+                (callback)(&mut self);
+                self.handled_at = None;
+                if self.guard.is_active() {
+                    // Keep the original phase: the next deadline is the first
+                    // one of the periodic sequence that is still to come, even
+                    // if the callback itself took more than a period.
+                    let now = Instant::now();
+                    self.deadline += period;
+                    if self.deadline <= now {
+                        let late = now.duration_since(self.deadline).as_nanos();
+                        let missed = late / period.as_nanos() + 1;
+                        self.deadline += Duration::from_nanos(missed * period.as_nanos());
+                    }
+                    self.callback = Some(callback);
+                    return Some(self);
+                }
+            } else {
+                self.guard.cancel();
+                (callback)(&mut self);
+                self.handled_at = None;
+                if self.guard.is_active() {
+                    // If the timer guard is still active after running the
+                    // callback, it means that the timer was rearmed by the
+                    // callback, so it must be registered again with the timer
+                    // manager to be executed again when it expires
+                    self.callback = Some(callback);
+                    return Some(self);
+                }
+            }
+        } else {
+            log::warn!("Called run_callback on a timer with no callback !");
+        }
+        None
     }
 }
 
@@ -366,19 +373,25 @@ impl TimerManager {
 
     /// Registers a new timer with this timer manager and return a guard that
     /// can be dropped to cancel the timer. If a one-shot timer is already
-    /// expired, it is executed immediately and the returned guard is inactive.
+    /// expired, it is executed immediately and the returned guard is inactive,
+    /// unless the callback rearmed the timer: the timer is then registered
+    /// again, and the returned guard is the one of the rearmed timer.
     ///
     /// A periodic timer is never executed immediately, even if it is already
     /// expired: it is executed when the expired timers are handled. Otherwise,
     /// a periodic timer whose next deadline is already past when it registers
     /// itself again after its callback would run its callback again from the
     /// callback, recursively.
+    ///
+    /// A timer is only ever registered again with the manager that ran it
+    /// (see [`Timer::run_callback`]): it never moves to another manager.
     pub fn register_timer(&self, timer: Timer) -> TimerGuard {
         if timer.mode == TimerMode::OneShot && timer.expired() {
-            if timer.active() {
-                timer.run_callback();
+            if let Some(rearmed) = timer.run_callback() {
+                self.register_timer(rearmed)
+            } else {
+                TimerGuard::dummy()
             }
-            TimerGuard::dummy()
         } else {
             let guard = timer.guard.clone();
             self.timers.lock().push(timer);
@@ -405,8 +418,13 @@ impl TimerManager {
         // Execute all expired timers. We need to do this outside of the lock
         // on the active timers list to allow callbacks to modify the active
         // timers list. Without this, a callback could deadlock the system by
-        // trying to acquire the active timers list lock
-        expired.into_iter().for_each(Timer::run_callback);
+        // trying to acquire the active timers list lock. The timers that must
+        // run again are registered again with this manager.
+        for timer in expired {
+            if let Some(timer) = timer.run_callback() {
+                self.register_timer(timer).ignore();
+            }
+        }
     }
 }
 
@@ -457,7 +475,8 @@ pub fn register(timer: Timer) -> TimerGuard {
 /// The returned guard can be dropped to cancel the timer before it
 /// expires. If the specified instant is in the past, the callback of a
 /// one-shot timer will be executed immediately and the returned guard will be
-/// inactive, while a periodic timer will be executed at the next timer tick.
+/// inactive (unless the callback rearmed the timer), while a periodic timer
+/// will be executed at the next timer tick.
 pub fn schedule<F>(mode: TimerMode, at: Instant, callback: F) -> TimerGuard
 where
     F: FnMut(&mut Timer) + Send + 'static,
@@ -482,7 +501,8 @@ where
 /// Schedules a new timer to execute the given callback at the specified
 /// deadline. The returned guard can be dropped to cancel the timer before it
 /// expires. If the deadline is in the past, the callback will be executed
-/// immediately and the returned guard will be inactive.
+/// immediately and the returned guard will be inactive, unless the callback
+/// rearmed the timer.
 pub fn schedule_at<F>(deadline: Instant, callback: F) -> TimerGuard
 where
     F: FnMut(&mut Timer) + Send + 'static,
@@ -994,9 +1014,12 @@ mod tests {
 
     #[ktest]
     fn late_periodic_timer_keeps_its_phase() {
-        // The timer is handled 35 ms after its first deadline, with a period of
-        // 10 ms: the deadlines at +10, +20 and +30 ms are skipped, and the next
-        // one is +40 ms, the first deadline of the sequence still to come.
+        // The timer is handled at least 35 ms after its first deadline, with a
+        // period of 10 ms: the deadlines that passed (at least +10, +20 and
+        // +30 ms) are skipped, and the next one is the first deadline of the
+        // sequence still to come when the timer is registered again. The exact
+        // instant of that registration is unknown: it lies between the clock
+        // readings taken before and after handling the timer.
         let period = Duration::from_millis(10);
         let first = Instant::now();
         let deadlines = Arc::new(Spinlock::new(Vec::new()));
@@ -1007,15 +1030,121 @@ mod tests {
         let manager = TimerManager::new();
         let guard = manager.register_timer(timer);
         wait_until(first + Duration::from_millis(35));
-        // Once run, the timer is registered again with the timer manager of the
-        // CPU, which runs it at its next deadline.
+        let before = Instant::now();
         manager.handle_expired_timers();
-        assert!(wait::until(TIMEOUT, || deadlines.lock().len() >= 2));
+        let after = Instant::now();
+        assert_eq!(
+            deadlines.lock().len(),
+            1,
+            "A late periodic timer ran once per missed period"
+        );
+
+        // Once run, the timer is registered again with the same manager, which
+        // runs it at its next deadline.
+        let next = {
+            let timers = manager.timers.lock();
+            assert_eq!(
+                timers.len(),
+                1,
+                "The periodic timer left the manager that ran it"
+            );
+            timers[0].deadline
+        };
+        assert!(
+            next > before && next <= after + period,
+            "Next deadline {:?} after the first one, handled between {:?} and {:?}",
+            next.duration_since(first),
+            before.duration_since(first),
+            after.duration_since(first)
+        );
+        assert_eq!(
+            next.duration_since(first).as_nanos() % period.as_nanos(),
+            0,
+            "The periodic timer lost its phase"
+        );
+
+        wait_until(next);
+        manager.handle_expired_timers();
+        assert_eq!(deadlines.lock().len(), 2);
         drop(guard);
 
         let deadlines = deadlines.lock();
         assert_eq!(deadlines[0], first);
-        assert_eq!(deadlines[1], first + Duration::from_millis(40));
+        assert_eq!(deadlines[1], next);
+    }
+
+    /// Makes the only timer of the manager expire now, and handles it. The
+    /// deadline is changed with the lock held, and the lock is released before
+    /// the timer is handled, so that the test does not depend on how long the
+    /// real clock takes to reach a deadline.
+    fn expire_the_only_timer(manager: &TimerManager) {
+        {
+            let mut timers = manager.timers.lock();
+            assert_eq!(timers.len(), 1, "The manager has not a single timer");
+            timers[0].deadline = Instant::now();
+        }
+        manager.handle_expired_timers();
+    }
+
+    #[ktest]
+    fn rearmed_one_shot_timer_stays_in_its_manager() {
+        // The deadlines are far away: the timer only expires when the test
+        // makes it expire, so its rearmed deadline is never already past.
+        let manager = TimerManager::new();
+        let count = Arc::new(AtomicUsize::new(0));
+        let first = Instant::now() + Duration::from_secs(60);
+        let timer = Timer::new(first, TimerMode::OneShot, {
+            let count = Arc::clone(&count);
+            Box::new(move |timer: &mut Timer| {
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    timer.deadline = Instant::now() + Duration::from_secs(60);
+                    timer.rearm();
+                }
+            })
+        });
+        let _guard = manager.register_timer(timer);
+        expire_the_only_timer(&manager);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            manager.timers.lock().len(),
+            1,
+            "The rearmed timer left the manager that ran it"
+        );
+
+        expire_the_only_timer(&manager);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(manager.timers.lock().is_empty());
+    }
+
+    #[ktest]
+    fn guard_of_an_immediately_rearmed_one_shot_timer_cancels_it() {
+        // An expired one-shot timer runs when it is registered: if its callback
+        // rearms it, the returned guard is the one of the rearmed timer.
+        let manager = TimerManager::new();
+        let count = Arc::new(AtomicUsize::new(0));
+        let timer = Timer::new(Instant::now(), TimerMode::OneShot, {
+            let count = Arc::clone(&count);
+            Box::new(move |timer: &mut Timer| {
+                count.fetch_add(1, Ordering::SeqCst);
+                timer.deadline = Instant::now() + Duration::from_secs(60);
+                timer.rearm();
+            })
+        });
+        let guard = manager.register_timer(timer);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(
+            guard.is_active(),
+            "The guard of a rearmed one-shot timer is inactive"
+        );
+
+        drop(guard);
+        expire_the_only_timer(&manager);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "Dropping the guard did not cancel the rearmed timer"
+        );
+        assert!(manager.timers.lock().is_empty());
     }
 
     #[ktest]
