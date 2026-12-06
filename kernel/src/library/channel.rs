@@ -4,8 +4,11 @@
 //! A channel is built on a lock-free [`Spsc`] queue and remembers the task
 //! waiting on each side, so that a task can wait for elements (or for free
 //! slots) without polling. The sender can be an interrupt handler: the
-//! non-blocking operations never wait, never allocate memory, and only take
-//! a lock with interrupts disabled for the time needed to take a waker.
+//! non-blocking operations never wait, and only take a lock with interrupts
+//! disabled for the time needed to take a waker. They do not allocate memory
+//! themselves, but wake up the waiting task, which runs the code of its
+//! executor: they never allocate as long as waking a task does not, which is
+//! the case for the tasks of the kernel executor ([`crate::future`]).
 //!
 //! Not supported yet:
 //! - closing a channel (an end of file for pipes);
@@ -350,11 +353,25 @@ impl<T, S: Storage<T>> fmt::Debug for Send<'_, T, S> {
 
 /// Registers the waker of the given context in `slot`, cloning it only if it
 /// would not wake up the same task as the registered one.
+///
+/// Cloning and dropping a waker run the code of its executor, which could
+/// take the lock of `slot` again (e.g. by dropping a future that uses the
+/// channel): both are done without holding the lock. Since there is a single
+/// user per side, nobody else can register a waker in between, so the slot
+/// only changes if the other side takes the waker to wake it up, which is
+/// harmless.
 fn register(slot: &Spinlock<Option<Waker>>, cx: &Context<'_>) {
-    match &mut *slot.lock() {
-        Some(waker) if waker.will_wake(cx.waker()) => {}
-        waker => *waker = Some(cx.waker().clone()),
+    let registered = slot
+        .lock()
+        .as_ref()
+        .is_some_and(|waker| waker.will_wake(cx.waker()));
+    if registered {
+        return;
     }
+
+    let waker = cx.waker().clone();
+    let previous = slot.lock().replace(waker);
+    drop(previous);
 }
 
 /// Wakes up the task registered in `slot`, if any. The lock is released
