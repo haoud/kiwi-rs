@@ -16,10 +16,10 @@
 use core::{
     alloc::{GlobalAlloc, Layout},
     ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use class::SizeClass;
+pub use class::SizeClass;
 
 use crate::{
     arch::{
@@ -123,6 +123,7 @@ fn allocate_block(order: buddy::Order) -> Option<NonNull<u8>> {
     let physical = buddy::allocate(order, buddy::AllocationFlags::KERNEL)?;
     let address = arch::page::translate(physical).expect("heap block outside of the HHDM");
     LARGE.fetch_add(order.size(), Ordering::Relaxed);
+    LARGE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     NonNull::new(address.as_mut_ptr())
 }
 
@@ -132,6 +133,7 @@ fn free_block(block: NonNull<u8>, order: buddy::Order) {
     let physical = arch::page::from_hhdm(Virtual::<Kernel>::new(block.addr().get()))
         .expect("heap block outside of the HHDM");
     LARGE.fetch_sub(order.size(), Ordering::Relaxed);
+    LARGE_FREES.fetch_add(1, Ordering::Relaxed);
     buddy::free(physical);
 }
 
@@ -143,6 +145,14 @@ static ALLOCATOR: Heap = Heap;
 /// allocations.
 static LARGE: AtomicUsize = AtomicUsize::new(0);
 
+/// The number of large allocations since the boot. Since they are served by
+/// the buddy allocator, which takes a lock, a shared atomic counter is cheap
+/// enough.
+static LARGE_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The number of large allocations freed since the boot.
+static LARGE_FREES: AtomicU64 = AtomicU64::new(0);
+
 /// The usage of the kernel heap, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeapStatistics {
@@ -152,6 +162,25 @@ pub struct HeapStatistics {
     /// The number of bytes currently allocated, including the rounding of
     /// each allocation to the size of its class or of its buddy block.
     pub used: usize,
+
+    /// The number of allocations since the boot.
+    pub allocations: u64,
+
+    /// The number of allocations freed since the boot.
+    pub frees: u64,
+}
+
+/// The usage of a size class of the kernel heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClassStatistics {
+    pub class: SizeClass,
+
+    /// The number of objects currently allocated.
+    pub allocated: usize,
+
+    /// The number of free objects in the shared free list of the class. The
+    /// free objects kept in the caches of the CPUs are not counted.
+    pub free: usize,
 }
 
 /// Returns the usage of the kernel heap. Since the counters are read while
@@ -159,10 +188,40 @@ pub struct HeapStatistics {
 #[must_use]
 pub fn statistics() -> HeapStatistics {
     let large = LARGE.load(Ordering::Relaxed);
+    let caches = cache::statistics();
     HeapStatistics {
         size: class::reserved() + large,
-        used: cache::usage().wrapping_add(large),
+        used: caches.usage().wrapping_add(large),
+        allocations: caches
+            .allocations
+            .wrapping_add(LARGE_ALLOCATIONS.load(Ordering::Relaxed)),
+        frees: caches
+            .frees
+            .wrapping_add(LARGE_FREES.load(Ordering::Relaxed)),
     }
+}
+
+/// Returns the usage of each size class, from the smallest to the largest.
+/// This walks the free lists of all the classes with their lock held, so it
+/// should only be used for debugging.
+#[must_use]
+pub fn class_statistics() -> [ClassStatistics; class::COUNT] {
+    let objects = cache::statistics().objects;
+    SizeClass::ALL.map(|class| ClassStatistics {
+        class,
+        allocated: objects[class.index()],
+        free: class::free_objects(class),
+    })
+}
+
+/// Returns the number of large allocations currently served by the buddy
+/// allocator, and the number of bytes they take.
+#[must_use]
+pub fn large_statistics() -> (u64, usize) {
+    let count = LARGE_ALLOCATIONS
+        .load(Ordering::Relaxed)
+        .wrapping_sub(LARGE_FREES.load(Ordering::Relaxed));
+    (count, LARGE.load(Ordering::Relaxed))
 }
 
 /// Tests of the kernel heap, which must follow the contract of
@@ -184,6 +243,41 @@ mod tests {
         test::{ktest, wait},
         time::duration::Duration,
     };
+
+    #[ktest]
+    fn allocations_and_frees_are_counted() {
+        let before = super::statistics();
+        let boxes: Vec<Box<u64>> = (0..10).map(Box::new).collect();
+        // The vector and its 10 boxes, and maybe other allocations of the
+        // other CPUs.
+        assert!(super::statistics().allocations >= before.allocations + 11);
+        drop(boxes);
+        assert!(super::statistics().frees >= before.frees + 11);
+    }
+
+    #[ktest]
+    fn live_objects_are_counted_by_class() {
+        // The largest class, which the other CPUs barely use.
+        let class = super::SizeClass::from_layout(Layout::new::<[u8; 2048]>()).unwrap();
+        let allocated = || super::class_statistics()[class.index()].allocated;
+        let before = allocated();
+        let boxes: Vec<Box<[u8; 2048]>> = (0..10).map(|_| Box::new([0; 2048])).collect();
+        assert_eq!(allocated(), before + 10);
+        drop(boxes);
+        assert_eq!(allocated(), before);
+    }
+
+    #[ktest]
+    fn large_allocations_are_counted() {
+        let (count, bytes) = super::large_statistics();
+        // Built directly on the heap: a kernel stack is too small for it.
+        let large = alloc::vec![0u8; 1 << 20].into_boxed_slice();
+        let (during_count, during_bytes) = super::large_statistics();
+        assert_eq!(during_count, count + 1);
+        assert!(during_bytes >= bytes + (1 << 20));
+        drop(large);
+        assert_eq!(super::large_statistics(), (count, bytes));
+    }
 
     #[ktest]
     fn heap_allocations_are_usable() {

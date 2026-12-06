@@ -53,6 +53,21 @@ const_assert!(MAX_SIZE <= PAGE_SIZE);
 pub struct SizeClass(u8);
 
 impl SizeClass {
+    /// All the size classes, from the smallest to the largest.
+    pub const ALL: [Self; COUNT] = {
+        let mut classes = [Self(0); COUNT];
+        let mut index = 0;
+        while index < COUNT {
+            // There are less than 256 classes (see `from_layout`).
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                classes[index] = Self(index as u8);
+            }
+            index += 1;
+        }
+        classes
+    };
+
     /// Returns the smallest size class that can hold an object with the given
     /// layout, or `None` if the layout is too large for any size class and
     /// must be served by the buddy allocator.
@@ -147,6 +162,23 @@ static RESERVED: AtomicUsize = AtomicUsize::new(0);
 #[must_use]
 pub fn reserved() -> usize {
     RESERVED.load(Ordering::Relaxed)
+}
+
+/// Returns the number of free objects in the shared free list of the given
+/// class, without the objects kept in the caches of the CPUs. This walks the
+/// whole list with its lock held, so it should only be used for debugging.
+#[must_use]
+pub fn free_objects(class: SizeClass) -> usize {
+    let list = FREE_LISTS[class.index()].lock();
+    let mut count = 0;
+    let mut current = list.head;
+    while let Some(object) = current {
+        // SAFETY: The objects of the list are valid, aligned and owned by the
+        // list, which is locked.
+        current = unsafe { object.as_ref().next };
+        count += 1;
+    }
+    count
 }
 
 /// Takes up to `count` free objects of the given class and gives them one by
