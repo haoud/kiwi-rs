@@ -1014,9 +1014,12 @@ mod tests {
 
     #[ktest]
     fn late_periodic_timer_keeps_its_phase() {
-        // The timer is handled 35 ms after its first deadline, with a period of
-        // 10 ms: the deadlines at +10, +20 and +30 ms are skipped, and the next
-        // one is +40 ms, the first deadline of the sequence still to come.
+        // The timer is handled at least 35 ms after its first deadline, with a
+        // period of 10 ms: the deadlines that passed (at least +10, +20 and
+        // +30 ms) are skipped, and the next one is the first deadline of the
+        // sequence still to come when the timer is registered again. The exact
+        // instant of that registration is unknown: it lies between the clock
+        // readings taken before and after handling the timer.
         let period = Duration::from_millis(10);
         let first = Instant::now();
         let deadlines = Arc::new(Spinlock::new(Vec::new()));
@@ -1027,41 +1030,80 @@ mod tests {
         let manager = TimerManager::new();
         let guard = manager.register_timer(timer);
         wait_until(first + Duration::from_millis(35));
+        let before = Instant::now();
+        manager.handle_expired_timers();
+        let after = Instant::now();
+        assert_eq!(
+            deadlines.lock().len(),
+            1,
+            "A late periodic timer ran once per missed period"
+        );
+
         // Once run, the timer is registered again with the same manager, which
         // runs it at its next deadline.
-        manager.handle_expired_timers();
-        assert_eq!(
-            manager.timers.lock().len(),
-            1,
-            "The periodic timer left the manager that ran it"
+        let next = {
+            let timers = manager.timers.lock();
+            assert_eq!(
+                timers.len(),
+                1,
+                "The periodic timer left the manager that ran it"
+            );
+            timers[0].deadline
+        };
+        assert!(
+            next > before && next <= after + period,
+            "Next deadline {:?} after the first one, handled between {:?} and {:?}",
+            next.duration_since(first),
+            before.duration_since(first),
+            after.duration_since(first)
         );
-        wait_until(first + Duration::from_millis(40));
+        assert_eq!(
+            next.duration_since(first).as_nanos() % period.as_nanos(),
+            0,
+            "The periodic timer lost its phase"
+        );
+
+        wait_until(next);
         manager.handle_expired_timers();
         assert_eq!(deadlines.lock().len(), 2);
         drop(guard);
 
         let deadlines = deadlines.lock();
         assert_eq!(deadlines[0], first);
-        assert_eq!(deadlines[1], first + Duration::from_millis(40));
+        assert_eq!(deadlines[1], next);
+    }
+
+    /// Makes the only timer of the manager expire now, and handles it. The
+    /// deadline is changed with the lock held, and the lock is released before
+    /// the timer is handled, so that the test does not depend on how long the
+    /// real clock takes to reach a deadline.
+    fn expire_the_only_timer(manager: &TimerManager) {
+        {
+            let mut timers = manager.timers.lock();
+            assert_eq!(timers.len(), 1, "The manager has not a single timer");
+            timers[0].deadline = Instant::now();
+        }
+        manager.handle_expired_timers();
     }
 
     #[ktest]
     fn rearmed_one_shot_timer_stays_in_its_manager() {
+        // The deadlines are far away: the timer only expires when the test
+        // makes it expire, so its rearmed deadline is never already past.
         let manager = TimerManager::new();
         let count = Arc::new(AtomicUsize::new(0));
-        let first = Instant::now() + Duration::from_millis(5);
+        let first = Instant::now() + Duration::from_secs(60);
         let timer = Timer::new(first, TimerMode::OneShot, {
             let count = Arc::clone(&count);
             Box::new(move |timer: &mut Timer| {
                 if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                    timer.deadline += Duration::from_millis(5);
+                    timer.deadline = Instant::now() + Duration::from_secs(60);
                     timer.rearm();
                 }
             })
         });
         let _guard = manager.register_timer(timer);
-        wait_until(first);
-        manager.handle_expired_timers();
+        expire_the_only_timer(&manager);
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(
             manager.timers.lock().len(),
@@ -1069,9 +1111,39 @@ mod tests {
             "The rearmed timer left the manager that ran it"
         );
 
-        wait_until(first + Duration::from_millis(5));
-        manager.handle_expired_timers();
+        expire_the_only_timer(&manager);
         assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(manager.timers.lock().is_empty());
+    }
+
+    #[ktest]
+    fn guard_of_an_immediately_rearmed_one_shot_timer_cancels_it() {
+        // An expired one-shot timer runs when it is registered: if its callback
+        // rearms it, the returned guard is the one of the rearmed timer.
+        let manager = TimerManager::new();
+        let count = Arc::new(AtomicUsize::new(0));
+        let timer = Timer::new(Instant::now(), TimerMode::OneShot, {
+            let count = Arc::clone(&count);
+            Box::new(move |timer: &mut Timer| {
+                count.fetch_add(1, Ordering::SeqCst);
+                timer.deadline = Instant::now() + Duration::from_secs(60);
+                timer.rearm();
+            })
+        });
+        let guard = manager.register_timer(timer);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(
+            guard.is_active(),
+            "The guard of a rearmed one-shot timer is inactive"
+        );
+
+        drop(guard);
+        expire_the_only_timer(&manager);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "Dropping the guard did not cancel the rearmed timer"
+        );
         assert!(manager.timers.lock().is_empty());
     }
 
