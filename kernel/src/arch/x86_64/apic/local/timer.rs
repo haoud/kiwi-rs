@@ -1,4 +1,7 @@
-use core::cell::Cell;
+use core::{
+    cell::Cell,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use macros::{init, per_cpu};
 
@@ -36,10 +39,14 @@ pub unsafe fn calibrate() {
     // inside a VM, and the Local APIC timer frequency is very high and the
     // calibration can be greatly affected by the scheduling of the VM. By
     // sleeping for a long time, we can mitigate that effect.
+    // The time-stamp counter is measured during the same sleep, to convert
+    // the cycles it counts into durations.
     let sleep_token = x86_64::pit::prepare_sleep(50);
     apic::local::write_register(Register::DIVIDE_CONFIGURATION, 0b0011);
     apic::local::write_register(Register::INITIAL_COUNT, u32::MAX);
+    let tsc_start = x86_64::time::timestamp();
     x86_64::pit::perform_sleep(sleep_token);
+    let tsc_elapsed = x86_64::time::timestamp().wrapping_sub(tsc_start);
 
     let elapsed = u32::MAX - apic::local::read_register(Register::CURRENT_COUNT);
     let frequency = elapsed * 20;
@@ -53,6 +60,21 @@ pub unsafe fn calibrate() {
     );
 
     FREQUENCY.local().set(frequency);
+
+    // The first CPU calibrated is the bootstrap processor: its measure is
+    // kept, assuming that all the CPUs share the same TSC frequency.
+    _ = TSC_FREQUENCY.compare_exchange(0, tsc_elapsed * 20, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// The frequency of the time-stamp counter in Hz, measured by [`calibrate`]
+/// on the bootstrap processor.
+static TSC_FREQUENCY: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the frequency of the time-stamp counter in Hz, or 0 if it has not
+/// been measured yet.
+#[must_use]
+pub fn tsc_frequency() -> u64 {
+    TSC_FREQUENCY.load(Ordering::Relaxed)
 }
 
 /// Set the Local APIC timer to periodic mode with the given frequency.
