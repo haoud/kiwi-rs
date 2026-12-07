@@ -64,9 +64,11 @@ pub struct TaskStateSegment {
     iomap_base: u16,
 }
 
-impl Default for TaskStateSegment {
+impl TaskStateSegment {
+    /// Creates an empty TSS, without stacks and without I/O permission map.
+    #[must_use]
     #[allow(clippy::cast_possible_truncation)]
-    fn default() -> Self {
+    pub const fn new() -> Self {
         Self {
             reserved_1: 0,
             stacks: [0; 3],
@@ -79,10 +81,16 @@ impl Default for TaskStateSegment {
     }
 }
 
+impl Default for TaskStateSegment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The TSS used by the kernel. Each CPU core has its own TSS, so this structure
 /// is not shared between CPU cores.
 #[per_cpu]
-static TSS: Spinlock<TaskStateSegment> = Spinlock::new(TaskStateSegment::default());
+static TSS: Spinlock<TaskStateSegment> = Spinlock::new(TaskStateSegment::new());
 
 /// Initialize the TSS for the current CPU core.
 ///

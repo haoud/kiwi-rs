@@ -48,6 +48,14 @@ pub fn initdata(_: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(quote::quote!(#var))
 }
 
+/// An attribute macro that turns a static into a per-CPU variable: each CPU
+/// has its own copy, accessed with `local()`, and initialized with the
+/// initializer of the static when the per-CPU area of the CPU is set up
+/// (`arch::percpu::setup_at`).
+///
+/// The initializer must be a constant expression, and the type must be `Send`
+/// (a value can leave the copy of a CPU) and aligned on at most a page: the
+/// variable does not compile otherwise.
 #[proc_macro_attribute]
 pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
     let mut var = parse_macro_input!(item as ItemStatic);
@@ -101,14 +109,22 @@ pub fn per_cpu(_: TokenStream, item: TokenStream) -> TokenStream {
         /// variable within the percpu section and initialize it for each CPU
         /// using the expression that was originally used to initialize the
         /// variable.
-        /// TODO: Support non-const initializer ? This should be easy and this
-        /// may offer some optimization opportunities.
+        ///
+        /// The initializer is evaluated at compile time (`const`), like the
+        /// one of a static: it cannot read another per-CPU variable, which
+        /// may not be constructed yet on this CPU, and the order in which the
+        /// constructors run does not matter.
         #[unsafe(link_section = ".init.text")]
         #[allow(non_snake_case)]
         fn #name_ctor_fn() {
             let offset = #name_storage.percpu_offset();
             let ptr = crate::arch::percpu::from_offset::<#old_type>(offset);
-            unsafe { ptr.cast_mut().write(#old_init) };
+            // SAFETY: The constructor runs once on each CPU, when its per-CPU
+            // area is set up (`arch::percpu::setup_at`), before any access to
+            // the variable. The pointer is in the area of this CPU, which is
+            // aligned like the per-CPU section, at the offset of the variable
+            // in the section, so it is valid and aligned for the type.
+            unsafe { ptr.cast_mut().write(const { #old_init }) };
         }
 
         #var
