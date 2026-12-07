@@ -13,7 +13,7 @@
 //! which writes the initial value of the variable. The initializer of the
 //! variable is evaluated at compile time, so a constructor cannot read another
 //! per-CPU variable, and the order of the constructors does not matter.
-use core::{mem::MaybeUninit, ops::Deref};
+use core::{marker::PhantomData, mem::MaybeUninit, ops::Deref};
 
 use crate::arch::{self, addr::PAGE_SIZE, irq::IrqGuard};
 
@@ -101,16 +101,20 @@ pub struct PerCpu<T> {
     storage: *const PerCpuStorage<T>,
 }
 
-/// SAFETY: `PerCpu<T>` is safe to be shared between threads since each core
-/// has its own instance of the per-CPU variable and therefore can only be
-/// accessed by the thread running on that core. By using a `PerCpuGuard` to
-/// access the variable, we also ensure that preemption and interruptions are
-/// disabled while the variable is accessed, which prevents any potential
-/// aliasing issues.
+/// SAFETY: `PerCpu<T>` can be shared between threads, because each CPU only
+/// accesses its own copy of the variable:
+/// - While a [`PerCpuGuard`] is alive, the interrupts of the CPU are disabled,
+///   so the thread cannot be preempted and moved to another CPU: only the CPU
+///   that owns the copy uses the reference of the guard.
+/// - A value can leave the guard, though: cloned (an `Rc` that shares its
+///   counter with the copy) or moved (`RefCell::replace`, `Cell::take`). The
+///   thread can then move to another CPU with it, while the copy stays on the
+///   first one. This is why `T` must be [`Send`].
+///
 /// NOTE: Synchronous traps can still break aliasing rules in unexpected ways,
 /// therefore the caller must ensure that no synchronous traps can occur while
 /// accessing the variable. Failing to do so will lead to undefined behavior.
-unsafe impl<T> Sync for PerCpu<T> {}
+unsafe impl<T: Send> Sync for PerCpu<T> {}
 
 impl<T> PerCpu<T> {
     /// Creates a new `PerCpu<T>` that provides access to the per-CPU variable.
@@ -171,6 +175,10 @@ impl<T> PerCpu<T> {
 
 /// A guard giving access to the copy of a per-CPU variable of the current CPU,
 /// with the interrupts of the CPU disabled while it is alive.
+///
+/// It is neither [`Send`] nor [`Sync`]: its reference is only valid on the CPU
+/// that created it, and dropping it restores the interrupts of the CPU that
+/// runs it.
 pub struct PerCpuGuard<'a, T> {
     /// A reference to the per-CPU variable for the current CPU.
     inner: &'a T,
@@ -179,6 +187,10 @@ pub struct PerCpuGuard<'a, T> {
     /// variable is accessed, and restores the previous state when the guard
     /// is dropped.
     _irq_guard: IrqGuard,
+
+    /// Makes the guard neither [`Send`] nor [`Sync`], whatever `T` and the
+    /// interrupt guard are.
+    _cpu: PhantomData<*const ()>,
 }
 
 impl<'a, T> PerCpuGuard<'a, T> {
@@ -188,6 +200,7 @@ impl<'a, T> PerCpuGuard<'a, T> {
         Self {
             inner,
             _irq_guard: irq_guard,
+            _cpu: PhantomData,
         }
     }
 }
@@ -332,15 +345,16 @@ pub fn align() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{collections::BTreeMap, sync::Arc};
+    use alloc::{collections::BTreeMap, rc::Rc, sync::Arc};
     use core::{
         cell::Cell,
         sync::atomic::{AtomicUsize, Ordering},
     };
 
     use macros::per_cpu;
+    use static_assertions::{assert_impl_all, assert_not_impl_any};
 
-    use super::{align, size};
+    use super::{PerCpu, PerCpuGuard, align, size};
     use crate::{
         arch::{addr::PAGE_SIZE, smp},
         library::lock::spin::Spinlock,
@@ -348,6 +362,14 @@ mod tests {
         test::{ktest, wait},
         time::duration::Duration,
     };
+
+    // The reference of a guard is only valid on the CPU that created it.
+    assert_not_impl_any!(PerCpuGuard<'static, u32>: Send, Sync);
+
+    // A value that leaves the guard can move to another CPU: an `Rc` would
+    // then share its counter between two CPUs.
+    assert_not_impl_any!(PerCpu<Rc<u8>>: Sync);
+    assert_impl_all!(PerCpu<Cell<u8>>: Sync);
 
     /// A per-CPU variable more aligned than the others of the kernel, so that
     /// the per-CPU section and areas take its alignment.
