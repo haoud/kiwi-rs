@@ -179,6 +179,45 @@ fn threads_run_on_several_processors() {
 }
 
 #[ktest]
+fn yielding_threads_do_not_make_their_processor_idle() {
+    // A thread that gives up its turn is not idle: the thread that runs next
+    // on its processor must not find the processor idle either.
+    let count = smp::cpu_count();
+    let stop = Arc::new(AtomicBool::new(false));
+    let idle_seen = Arc::new(AtomicUsize::new(0));
+    let yielded = Arc::new(AtomicUsize::new(0));
+    for _ in 0..count {
+        let (stop, idle_seen) = (Arc::clone(&stop), Arc::clone(&idle_seen));
+        scheduler::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                if scheduler::load::is_idle() {
+                    idle_seen.fetch_add(1, Ordering::SeqCst);
+                }
+                core::hint::spin_loop();
+            }
+        });
+        let yielded = Arc::clone(&yielded);
+        scheduler::spawn(move || {
+            for _ in 0..10 {
+                scheduler::schedule();
+            }
+            yielded.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    // Each yield waits for the quantum of the busy thread of the processor.
+    let completed = wait::until(Duration::from_secs(30), || {
+        yielded.load(Ordering::SeqCst) == count
+    });
+    stop.store(true, Ordering::SeqCst);
+    assert!(completed, "The yielding threads did not complete");
+    assert_eq!(
+        idle_seen.load(Ordering::SeqCst),
+        0,
+        "A running thread found its processor idle"
+    );
+}
+
+#[ktest]
 fn futures_are_polled_with_interrupts_enabled_while_a_thread_runs() {
     // The test thread is running when its future is polled, by the scheduler
     // of its processor right after it traps.

@@ -54,6 +54,14 @@ pub fn idle_wait() {
     IDLE.local().set(false);
 }
 
+/// Returns whether the current CPU is waiting for an interrupt in
+/// [`idle_wait`], because it has nothing to run. It is never the case while a
+/// thread runs, nor when it gives up its turn with `schedule`.
+#[must_use]
+pub fn is_idle() -> bool {
+    IDLE.local().get()
+}
+
 /// Accounts a timer tick to the current CPU, as idle or busy depending on
 /// whether the CPU was waiting in [`idle_wait`]. This must be called by the
 /// timer interrupt handler of each CPU.

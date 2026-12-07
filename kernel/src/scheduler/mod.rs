@@ -285,7 +285,9 @@ pub fn need_reschedule() -> bool {
 ///
 /// This function sets the `NEED_RESCHEDULE` flag to true and then waits for an
 /// interrupt to occur, which will trigger the rescheduling of the current
-/// task.
+/// task. The CPU is not idle while it waits: the thread gave up its turn, but
+/// it is still the one running, so the ticks are accounted as busy (see
+/// [`load`]). Only the scheduler, when it has nothing to run, is idle.
 /// TODO: Implement an immediate rescheduling mechanism that does not require
 /// waiting for an interrupt.
 ///
@@ -297,7 +299,7 @@ pub fn need_reschedule() -> bool {
 pub fn schedule() {
     assert!(arch::irq::enabled());
     set_need_reschedule(true);
-    load::idle_wait();
+    arch::irq::wait();
 }
 
 /// Returns the next runnable task from the scheduler policy. If there are no
