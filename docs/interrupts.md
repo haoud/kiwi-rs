@@ -250,7 +250,7 @@ order, and a lock can be released while another one is still held.
   interrupts of its CPU are never restored.
 - The nesting is a per-CPU variable, so the guards are counted from the first
   instruction of each CPU: setting up its per-CPU area is the first action of
-  every CPU, and takes no lock (see `arch::percpu`).
+  every CPU, and takes no lock (see [per-CPU variables](percpu.md)).
 - The scheduler resumes a thread (`arch::thread::execute`) with the interrupts
   disabled by `arch::irq::without_noguard`, not by a guard, and no guard alive:
   the thread restores the interrupts of its own context, and its locks nest
