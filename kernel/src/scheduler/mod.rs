@@ -352,37 +352,61 @@ pub fn get_runnable_task() -> Arc<Task> {
 /// TODO: When a task with a higher priority becomes runnable, the policy can
 /// only preempt the running task at its next trap (at most one tick later).
 /// An IPI could be sent to the CPU to preempt the task immediately.
+///
+/// # Panics
+/// Panics if the interrupts are disabled, since the futures would then be
+/// polled with the interrupts disabled. Also panics if there is no scheduler
+/// policy set, or if a future panicked.
 fn run_thread(thread: &Arc<Task>) {
+    assert!(arch::irq::enabled());
     let mut slice = TaskSlice::new();
 
     CURRENT_TASK.local().lock().replace(Arc::clone(thread));
-    arch::irq::without(|| {
-        while !need_reschedule() {
-            arch::thread::execute(&mut thread.thread().lock());
-            slice.update(Instant::now());
-
-            match future::executor::run() {
-                ThreadAction::Continue => (),
-                ThreadAction::Sleep => {
-                    thread.state().lock().block();
-                    break;
-                }
-                ThreadAction::Abort => panic!("A future panicked inside the scheduler"),
+    loop {
+        // The request to reschedule is checked, and the thread resumed, with
+        // the interrupts disabled: the timer interrupt that sets it must not
+        // arrive in between, otherwise the thread would run for a whole tick
+        // more. The interrupts are disabled without a guard, because the locks
+        // of a thread resumed with a guard alive would nest with it, and would
+        // never enable the interrupts again.
+        let reschedule = arch::irq::without_noguard(|| {
+            if need_reschedule() {
+                return true;
             }
+            arch::thread::execute(thread.thread());
+            slice.update(Instant::now());
+            false
+        });
 
-            // Inform the policy of the time consumed by the thread, and let
-            // it decide whether the thread should be preempted.
-            let preemption = POLICY
-                .lock()
-                .as_mut()
-                .expect("No scheduler policy set")
-                .task_tick(thread, &slice);
-            if preemption == Preemption::Preempt {
+        if reschedule {
+            break;
+        }
+
+        match future::executor::run() {
+            ThreadAction::Continue => (),
+            ThreadAction::Sleep => {
+                thread.state().lock().block();
                 break;
             }
+            ThreadAction::Abort => panic!("A future panicked inside the scheduler"),
         }
-        set_need_reschedule(false);
-    });
+
+        // Inform the policy of the time consumed by the thread, and let
+        // it decide whether the thread should be preempted.
+        let preemption = POLICY
+            .lock()
+            .as_mut()
+            .expect("No scheduler policy set")
+            .task_tick(thread, &slice);
+        if preemption == Preemption::Preempt {
+            break;
+        }
+    }
+
+    // The request is served now, since the thread is leaving the CPU. One that
+    // arrives between the end of the loop and here is dropped with it, which
+    // is harmless for the same reason.
+    set_need_reschedule(false);
     CURRENT_TASK.local().lock().take();
 }
 

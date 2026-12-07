@@ -55,6 +55,14 @@ fn interrupts_are_enabled_in_kernel_threads() {
 }
 
 #[ktest]
+fn kernel_threads_start_without_interrupt_guard() {
+    // The scheduler resumes a thread without any guard alive: a thread would
+    // otherwise run with the nesting of the scheduler, and never enable the
+    // interrupts when releasing its first lock.
+    assert_eq!(irq::guards(), 0);
+}
+
+#[ktest]
 fn irq_guard_disables_and_restores_interrupts() {
     {
         let _outer = irq::IrqGuard::new();

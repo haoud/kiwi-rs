@@ -55,10 +55,10 @@ impl<T: ?Sized> Spinlock<T> {
     /// thread, but can be useful in some instances for exposing the lock
     /// to FFI that doesn't know how to deal with RAII.
     ///
-    /// This only releases the lock: the interrupt state saved by the guard
-    /// that was forgotten (e.g. with [`core::mem::forget`]) is not restored,
-    /// so the interrupts stay disabled on the current CPU. The caller must
-    /// restore them itself if needed.
+    /// This only releases the lock, and does not touch the interrupts. Do not
+    /// forget the guard (e.g. with [`core::mem::forget`]) before calling it:
+    /// a forgotten guard stays counted in the nesting of the interrupt guards
+    /// of its CPU, which never restores the interrupts again.
     pub unsafe fn force_unlock(&self) {
         self.lock.store(false, Ordering::Release);
     }
@@ -225,13 +225,19 @@ mod tests {
     use alloc::{format, sync::Arc, vec};
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::Spinlock;
+    use static_assertions::assert_not_impl_any;
+
+    use super::{Spinlock, SpinlockGuard};
     use crate::{
         arch::{irq, smp},
         scheduler,
         test::{ktest, wait},
         time::duration::Duration,
     };
+
+    // Releasing a lock restores the interrupts of the CPU that runs it: its
+    // guard cannot move to another CPU.
+    assert_not_impl_any!(SpinlockGuard<'static, u32>: Send, Sync);
 
     #[ktest]
     fn guard_gives_access_to_the_data() {
@@ -324,30 +330,46 @@ mod tests {
     }
 
     #[ktest]
-    fn failed_try_lock_restores_interrupts() {
-        let lock = Spinlock::new(());
-        let guard = lock.lock();
-        // The interrupts are disabled by the guard: enable them to check that
-        // a failed `try_lock` gives them back as it found them.
+    fn failed_try_lock_leaves_the_interrupts_as_it_found_them() {
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
+        let lock = Spinlock::new(());
+        let guard = lock.lock();
+        let guards = irq::guards();
+
+        // The failed guard is nested in the first one: it must neither enable
+        // the interrupts nor stay counted.
         assert!(lock.try_lock().is_none());
-        assert!(irq::enabled());
+        assert!(!irq::enabled());
+        assert_eq!(irq::guards(), guards);
         drop(guard);
+        assert!(irq::enabled());
+    }
+
+    #[ktest]
+    fn locks_can_be_released_in_any_order() {
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        let (a, b) = (Spinlock::new(()), Spinlock::new(()));
+        let guard_a = a.lock();
+        let guard_b = b.lock();
+        drop(guard_a);
+        assert!(!irq::enabled(), "The outer lock enabled the interrupts");
+        drop(guard_b);
+        assert!(irq::enabled());
     }
 
     #[ktest]
     fn force_unlock_releases_the_lock() {
         let lock = Spinlock::new(());
-        core::mem::forget(lock.lock());
+        let guard = lock.lock();
         assert!(lock.is_locked());
-        // SAFETY: The guard was forgotten, nobody accesses the data.
+        // SAFETY: Nobody accesses the data meanwhile, and the guard releases
+        // the lock again when it is dropped.
         unsafe { lock.force_unlock() };
-        // As documented, the interrupt state saved by the forgotten guard is
-        // not restored: the caller must enable the interrupts again.
-        assert!(!irq::enabled());
-        // SAFETY: The interrupts are enabled in the test threads.
-        unsafe { irq::enable() };
+        assert!(!lock.is_locked());
+        drop(guard);
+        assert!(irq::enabled());
         assert!(lock.try_lock().is_some());
     }
 

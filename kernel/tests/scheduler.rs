@@ -179,6 +179,74 @@ fn threads_run_on_several_processors() {
 }
 
 #[ktest]
+fn futures_are_polled_with_interrupts_enabled_while_a_thread_runs() {
+    // The test thread is running when its future is polled, by the scheduler
+    // of its processor right after it traps.
+    let enabled = Arc::new(AtomicBool::new(false));
+    let polled = Arc::new(AtomicBool::new(false));
+    future::spawn({
+        let (enabled, polled) = (Arc::clone(&enabled), Arc::clone(&polled));
+        async move {
+            enabled.store(irq::enabled(), Ordering::SeqCst);
+            polled.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(wait::until(TIMEOUT, || polled.load(Ordering::SeqCst)));
+    assert!(
+        enabled.load(Ordering::SeqCst),
+        "A future was polled with the interrupts disabled"
+    );
+}
+
+#[ktest]
+fn futures_are_polled_with_interrupts_enabled_after_their_thread_ends() {
+    // The future is spawned by a thread that ends right after: it is first
+    // polled when the thread traps for the last time, then again each time the
+    // executor runs. Once the processor has no thread to run, these polls come
+    // from the idle path of the scheduler, which is likely but not guaranteed
+    // (another thread may be runnable on the processor).
+    let enabled = Arc::new(AtomicBool::new(true));
+    let polled = Arc::new(AtomicBool::new(false));
+    scheduler::spawn({
+        let (enabled, polled) = (Arc::clone(&enabled), Arc::clone(&polled));
+        move || {
+            future::spawn(async move {
+                for _ in 0..3 {
+                    if !irq::enabled() {
+                        enabled.store(false, Ordering::SeqCst);
+                    }
+                    future::yield_once().await;
+                }
+                polled.store(true, Ordering::SeqCst);
+            });
+        }
+    });
+    assert!(wait::until(TIMEOUT, || polled.load(Ordering::SeqCst)));
+    assert!(
+        enabled.load(Ordering::SeqCst),
+        "A future was polled with the interrupts disabled"
+    );
+}
+
+#[ktest]
+fn locks_of_a_thread_restore_its_interrupts() {
+    // The scheduler keeps no guard alive while a thread runs, so the locks of
+    // the thread restore the interrupts of the thread, not the scheduler's.
+    let enabled = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    scheduler::spawn({
+        let (enabled, done) = (Arc::clone(&enabled), Arc::clone(&done));
+        move || {
+            drop(irq::IrqGuard::new());
+            enabled.store(irq::enabled(), Ordering::SeqCst);
+            done.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst)));
+    assert!(enabled.load(Ordering::SeqCst));
+}
+
+#[ktest]
 fn futures_run_to_completion() {
     let done = Arc::new(AtomicUsize::new(0));
     for _ in 0..32 {
