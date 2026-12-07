@@ -1,9 +1,18 @@
+use core::mem::offset_of;
+
+use static_assertions::{const_assert, const_assert_eq};
+
 use crate::arch::x86_64::msr;
 
 /// A structure representing the per-CPU data for the `x86_64` architecture.
 /// Kiwi reserves the first 64 bytes of the per-CPU data area for internal use.
 /// We can use this space to retrieve the base address of the per-CPU data area
 /// and to store the kernel and user stack pointers during a syscall.
+///
+/// The assembly code reads its fields at fixed offsets from GS (`gs:0x08` in
+/// `thread.asm` and `trap.asm`), so its layout is fixed with `repr(C)` and
+/// checked below.
+#[repr(C)]
 pub struct PerCpuArchData {
     /// The base address of the per-CPU data.
     pub percpu_base: usize,
@@ -16,6 +25,13 @@ pub struct PerCpuArchData {
     /// The saved user stack pointer to restore when returning from a syscall.
     pub ustack: usize,
 }
+
+const_assert_eq!(offset_of!(PerCpuArchData, percpu_base), 0x00);
+const_assert_eq!(offset_of!(PerCpuArchData, kstack), 0x08);
+const_assert_eq!(offset_of!(PerCpuArchData, ustack), 0x10);
+
+// The linker script reserves 64 bytes for the header.
+const_assert!(size_of::<PerCpuArchData>() <= 64);
 
 /// Initializes the per-CPU data area for the current CPU by setting up the GS
 /// segment register to point to the provided `percpu` data area.
