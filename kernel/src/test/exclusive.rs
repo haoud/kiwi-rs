@@ -140,18 +140,71 @@ fn park_if_requested() {
 
     // Halt until the end of the test. The ticks received meanwhile only wake
     // up the CPU (see `on_tick`).
+    let parked_on = smp::cpu_identifier();
     PARKED_CPUS.fetch_or(cpu_bit(), Ordering::SeqCst);
     while REQUESTED.load(Ordering::SeqCst) {
-        // SAFETY: The interrupts are enabled only to wake up the CPU: the
-        // timer interrupts received meanwhile return immediately.
+        // SAFETY: The interrupts are enabled only to wake up the CPU: they are
+        // nested in the trap of this tick, so they resume this loop, and a
+        // tick does nothing else (see `on_tick`).
         unsafe { irq::enable() };
         irq::wait();
         irq::disable();
     }
+    // Moved to another CPU, the loop would clear the bit of the wrong one.
+    assert_eq!(
+        smp::cpu_identifier(),
+        parked_on,
+        "A CPU left its parking loop on another CPU"
+    );
     PARKED_CPUS.fetch_and(!cpu_bit(), Ordering::SeqCst);
 
     if smp::is_bsp() {
         TIMEKEEPER.store(BSP, Ordering::SeqCst);
     }
     PARKED.fetch_sub(1, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::{
+        arch::smp,
+        scheduler,
+        test::{ktest, wait},
+        time::duration::Duration,
+    };
+
+    #[ktest(smp)]
+    fn cpus_park_and_wake_up_while_threads_run_on_them() {
+        // A CPU parks in the timer interrupt of the thread it runs: its
+        // following ticks must resume its parking loop, not return to the
+        // scheduler.
+        let cpus = smp::cpu_count();
+        let stop = Arc::new(AtomicBool::new(false));
+        let running = Arc::new(AtomicUsize::new(0));
+        for _ in 0..cpus {
+            let (stop, running) = (Arc::clone(&stop), Arc::clone(&running));
+            scheduler::spawn(move || {
+                running.fetch_add(1, Ordering::SeqCst);
+                while !stop.load(Ordering::SeqCst) {
+                    core::hint::spin_loop();
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        assert!(wait::until(Duration::from_secs(10), || running
+            .load(Ordering::SeqCst)
+            == cpus));
+        for _ in 0..20 {
+            super::begin();
+            let _ = wait::until(Duration::from_millis(20), || false);
+            super::end();
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert!(wait::until(Duration::from_secs(10), || running
+            .load(Ordering::SeqCst)
+            == 0));
+    }
 }
