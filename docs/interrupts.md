@@ -159,7 +159,9 @@ Every interrupt goes through `trap_handler`:
 5. The end of interrupt is signaled to the local APIC, unless the handler
    already did it.
 6. The trap returns to the scheduler, which decides whether the interrupted
-   thread continues.
+   thread continues. A trap nested in a handler (one that enables the
+   interrupts, like the parking loop of the tests) resumes that handler
+   instead.
 
 The end of interrupt is signaled after the handler, so that a
 level-triggered interrupt is not raised again before its device was serviced

@@ -10,30 +10,25 @@ thread_exit:
     cli
 
     # Clear rax to return a null pointer to the caller of thread_resume since
-    # the thread has exited and there is no context to save. Also clear rbx
-    # to clear the per-cpu variable that stores the stack pointer of the caller
-    # to indicate that the kernel is no longer executing a kernel thread.
+    # the thread has exited and there is no context to save. Then take the
+    # stack pointer of the caller, and clear it, like `interrupt_enter`.
     xor rax, rax
-    xor rbx, rbx
+    mov rbx, gs:0x08
+    mov qword ptr gs:0x08, 0
     jmp 1f
 
 
-# Called when a kernel thread is interrupted. This function should be called
-# from the interrupt handler with the saved context of the kernel thread in 
-# RDI. This function will restore the context of the caller of thread_resume
-# and return to it, allowing the kernel to process the interrupt.
+# Called by `interrupt_enter` to return to the caller of thread_resume, whose
+# stack pointer is in RBX, with the saved context of the thread on the stack.
+# The context of the thread is returned in RAX.
 .global thread_trap
 .align 16
 thread_trap:
     mov rax, rsp
-    xor rbx, rbx
 
-    # Restore the stack pointer of the caller and clear the per-cpu variable
-    # that stores the stack pointer of the caller to indicate that the kernel is
-    # no longer executing a user/kernel thread.
+    # Restore the stack pointer of the caller of thread_resume.
 1:
-    mov rsp, gs:0x08
-    mov gs:0x08, rbx
+    mov rsp, rbx
 
     # Restore the registers that must be preserved across function calls
     # as well as rflags and return to the caller of the function that was

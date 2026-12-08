@@ -48,12 +48,20 @@ interrupt_enter:
     push rbx
     push rbp
     
-    # Move the pointer to the pushed registers in RDI. The stack is already
-    # aligned on 16 bytes, as required by the System V ABI before a `call`:
-    # the CPU aligns it before pushing the 5 registers of the interrupt frame,
-    # and the error code, the vector and the 15 registers above are pushed
-    # after them, so 22 registers (176 bytes) in total.
+    # While the handler runs, the stack pointer of the scheduler is kept in
+    # RBX (preserved by the call, and already saved in the frame) and cleared
+    # in the per-CPU data: a trap nested in the handler sees zero, so it
+    # resumes the handler instead of returning to the scheduler.
+    mov rbx, gs:0x08
+    mov qword ptr gs:0x08, 0
+
+    # Pass the frame and the stack pointer of the scheduler to the handler.
+    # The stack is already aligned on 16 bytes, as required by the System V
+    # ABI before a `call`: the CPU aligns it before pushing the 5 registers of
+    # the interrupt frame, and the error code, the vector and the 15 registers
+    # above are pushed after them, so 22 registers (176 bytes) in total.
     mov rdi, rsp
+    mov rsi, rbx
     call trap_handler
 
     # The trap handler returns `TrapExit::Resume` (0) when the interrupted code
@@ -62,14 +70,15 @@ interrupt_enter:
     # thread must not be saved, since the next trap using the same interrupt
     # stack would overwrite it.
     test al, al
-    jz trap_resume
+    jz 2f
 
-    # Otherwise (`TrapExit::Scheduler`), if the trap occurred while the CPU was
-    # running a user/kernel thread, save the context of the thread and return
-    # to the scheduler. Otherwise, resume the interrupted code.
-    mov rax, gs:0x08
-    cmp rax, 0
-    jne thread_trap
+    # Otherwise (`TrapExit::Scheduler`), if the trap interrupted a thread,
+    # save its context and return to the scheduler. Otherwise, resume the
+    # interrupted code, with the stack pointer of the scheduler restored.
+    test rbx, rbx
+    jnz thread_trap
+2:
+    mov gs:0x08, rbx
     jmp trap_resume
 
 

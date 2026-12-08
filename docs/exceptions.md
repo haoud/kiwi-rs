@@ -13,10 +13,11 @@ The exceptions of the CPU are handled in `kernel/src/arch/x86_64/trap/`.
 | Any other fault, anywhere else               | The kernel panics                                                 |
 
 A fault in a kernel thread only kills the thread when the thread runs with the
-interrupts enabled. Otherwise, the thread may hold a spinlock (spinlocks
-disable the interrupts), be in a section under `arch::irq::without`, or the
-fault occurred in an interrupt handler: the kernel cannot know which locks
-would never be released, so it panics. What a killed thread owned (its
+interrupts enabled, outside of a trap handler. Otherwise, the thread may hold a
+spinlock (spinlocks disable the interrupts) or be in a section under
+`arch::irq::without`, or the fault occurred in a trap handler, which only
+borrows the stack of the thread, even if it enabled the interrupts: the kernel
+cannot know which locks would never be released, so it panics, like Linux. What a killed thread owned (its
 closure, the memory it allocated) is leaked, since the kernel cannot unwind its
 stack (`panic = "abort"`).
 
