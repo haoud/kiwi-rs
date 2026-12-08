@@ -6,7 +6,7 @@ use crate::{
         irq,
         x86_64::{
             cpu::{self, rflags},
-            gdt,
+            gdt, percpu,
         },
     },
     library::{align::PageAligned, lock::spin::Spinlock, stack::Stack},
@@ -291,8 +291,11 @@ pub fn execute(thread: &Spinlock<Thread>) {
 /// # Panics
 /// This function panics if it is called during the initialization of the
 /// kernel, or if it is called from kernel code that is not running in a
-/// thread context.
+/// thread context, such as a trap handler.
 pub fn exit() -> ! {
+    // In a trap handler, the stack pointer of the scheduler is cleared:
+    // `thread_exit` would switch to a null stack.
+    assert_ne!(percpu::kstack(), 0, "A thread exits outside of its context");
     scheduler::change_current_task_state(TaskState::Exited);
     scheduler::set_need_reschedule(true);
 

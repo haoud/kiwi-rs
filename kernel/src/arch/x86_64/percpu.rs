@@ -20,9 +20,10 @@ pub struct PerCpuArchData {
     /// The base address of the per-CPU data.
     pub percpu_base: usize,
 
-    /// The kernel stack pointer for the per-cpu event loop. If zero, this
-    /// means that we already inside a trap handler and we should not switch
-    /// to the kernel stack again.
+    /// The stack pointer of the scheduler, to which the CPU returns when its
+    /// thread traps. It is zero unless the CPU runs a thread outside of a trap
+    /// handler: a trap clears it while its handler runs (see `trap.asm`), so
+    /// that a nested trap never returns to the scheduler.
     pub kstack: usize,
 
     /// The saved user stack pointer to restore when returning from a syscall.
@@ -99,10 +100,9 @@ pub unsafe fn set_kstack(kstack: usize) {
     );
 }
 
-/// Returns the kernel stack pointer saved for the current CPU at offset 0x08
-/// of the per-CPU data area. It is not zero only while the current CPU runs a
-/// thread: it is then the stack pointer of the scheduler, to which the CPU
-/// returns when the thread traps.
+/// Returns the stack pointer of the scheduler saved for the current CPU (see
+/// [`PerCpuArchData::kstack`]): zero unless the CPU runs a thread outside of
+/// a trap handler.
 ///
 /// The per-CPU data area must have been initialized with [`setup`].
 #[must_use]

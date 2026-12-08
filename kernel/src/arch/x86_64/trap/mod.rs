@@ -330,12 +330,17 @@ pub enum TrapExit {
     /// If a thread was interrupted, save its context and return to the
     /// scheduler, which decides whether the thread continues. Otherwise,
     /// resume the interrupted code.
+    /// A trap nested in a trap handler always resumes that handler instead.
     Scheduler = 1,
 }
 
 /// The trap handler. It is called by the assembly code defined in the
 /// `asm/trap.asm` file when a trap occurs. It is common for all traps,
 /// allowing to handle all traps in a single place.
+///
+/// `scheduler_stack` is the stack pointer of the scheduler saved before the
+/// trap (see [`x86_64::percpu::PerCpuArchData::kstack`]): it is zero unless
+/// the trap interrupted a thread.
 ///
 /// # Safety
 /// This function should only be called by the assembly code defined in the
@@ -344,10 +349,13 @@ pub enum TrapExit {
 /// but it is not intended to be used by other Rust code. This is why it is
 /// marked as `unsafe`: calling this function directly from Rust code is UB.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trap_handler(frame: &mut InterruptFrame) -> TrapExit {
+pub unsafe extern "C" fn trap_handler(
+    frame: &mut InterruptFrame,
+    scheduler_stack: usize,
+) -> TrapExit {
     let vector = (frame.data & 0xFF) as u8;
     if vector < Exception::VECTORS {
-        exception(vector, frame)
+        exception(vector, frame, scheduler_stack != 0)
     } else {
         x86_64::irq::dispatch(x86_64::irq::Vector::new(vector), frame)
     }
@@ -364,7 +372,9 @@ static HANDLING_FAULT: Cell<bool> = Cell::new(false);
 /// - A non-maskable interrupt freezes the CPU if the kernel is panicking (the
 ///   panicking CPU sends one to every other CPU), and is logged otherwise.
 /// - Any other exception is a fault (see [`fault`]).
-fn exception(vector: u8, frame: &InterruptFrame) -> TrapExit {
+///
+/// `thread` tells whether the exception interrupted a thread.
+fn exception(vector: u8, frame: &InterruptFrame, thread: bool) -> TrapExit {
     match Exception::from_vector(vector) {
         Some(Exception::Breakpoint | Exception::Debug) => {
             log::warn!("{}", ExceptionReport::capture(vector, frame));
@@ -382,7 +392,7 @@ fn exception(vector: u8, frame: &InterruptFrame) -> TrapExit {
             );
             TrapExit::Resume
         }
-        _ => fault(vector, frame),
+        _ => fault(vector, frame, thread),
     }
 }
 
@@ -399,7 +409,7 @@ fn exception(vector: u8, frame: &InterruptFrame) -> TrapExit {
 /// Panics if the fault cannot be recovered from, as explained above, or if
 /// another fault occurs while the report of a fault is built (for example, if
 /// the backtrace follows a corrupted frame pointer).
-fn fault(vector: u8, frame: &InterruptFrame) -> TrapExit {
+fn fault(vector: u8, frame: &InterruptFrame, thread: bool) -> TrapExit {
     let name = Exception::from_vector(vector).map_or("Reserved exception", Exception::name);
     // If the report of a first fault faulted again, only the essential
     // information is given.
@@ -414,7 +424,7 @@ fn fault(vector: u8, frame: &InterruptFrame) -> TrapExit {
         Exception::from_vector(vector),
         Some(Exception::DoubleFault | Exception::MachineCheck)
     );
-    assert!(!fatal && is_killable_thread(frame), "{report}");
+    assert!(!fatal && is_killable_thread(frame, thread), "{report}");
 
     log::error!("Kernel thread killed by an exception\n{report}");
     scheduler::change_current_task_state(TaskState::Killed);
@@ -425,18 +435,19 @@ fn fault(vector: u8, frame: &InterruptFrame) -> TrapExit {
 
 /// Returns true if the fault saved in the frame occurred in a kernel thread
 /// that can be killed without endangering the rest of the kernel:
-/// - A thread was running on the current CPU (its saved kernel stack pointer is
-///   not zero), in kernel mode.
+/// - The fault interrupted a thread (`thread`) in kernel mode, not one of its
+///   trap handlers: a handler only borrows the stack of the thread, and cannot
+///   be abandoned (it may hold locks, or not have signaled the end of its
+///   interrupt yet).
 /// - The interrupts were enabled. Otherwise, the thread may hold a spinlock
-///   (which disables the interrupts), be in a section that must not be
-///   interrupted, or the fault occurred in an interrupt handler (that runs with
-///   the interrupts disabled): the kernel cannot know which locks would never
-///   be released, nor which state would be left inconsistent.
+///   (which disables the interrupts), or be in a section that must not be
+///   interrupted: the kernel cannot know which locks would never be released,
+///   nor which state would be left inconsistent.
 ///
 /// The resources owned by a killed thread (its closure, the memory it
 /// allocated...) are leaked, since the kernel cannot unwind its stack.
-fn is_killable_thread(frame: &InterruptFrame) -> bool {
-    x86_64::percpu::kstack() != 0
+fn is_killable_thread(frame: &InterruptFrame, thread: bool) -> bool {
+    thread
         && frame.cs.0 == u64::from(gdt::Selector::KERNEL_CODE.value())
         && frame.rflags.contains(rflags::Flags::IF)
 }
@@ -444,7 +455,24 @@ fn is_killable_thread(frame: &InterruptFrame) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Exception;
-    use crate::test::ktest;
+    use crate::{
+        arch::{irq, x86_64::percpu},
+        test::ktest,
+    };
+
+    #[ktest]
+    fn a_trap_that_resumes_a_thread_restores_its_scheduler_stack() {
+        // The tests run in a thread. The interrupts are disabled so that it
+        // does not move to another CPU, whose scheduler has another stack.
+        irq::without(|| {
+            let kstack = percpu::kstack();
+            assert_ne!(kstack, 0);
+            // SAFETY: A breakpoint only raises an exception, after which the
+            // code resumes at the next instruction.
+            unsafe { core::arch::asm!("int3") };
+            assert_eq!(percpu::kstack(), kstack);
+        });
+    }
 
     #[ktest]
     fn exception_vector_round_trips() {
