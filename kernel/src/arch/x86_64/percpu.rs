@@ -1,9 +1,21 @@
-use crate::arch::x86_64::msr;
+use core::{
+    mem::offset_of,
+    sync::atomic::{Ordering, compiler_fence},
+};
 
-/// A structure representing the per-CPU data for the `x86_64` architecture.
-/// Kiwi reserves the first 64 bytes of the per-CPU data area for internal use.
-/// We can use this space to retrieve the base address of the per-CPU data area
-/// and to store the kernel and user stack pointers during a syscall.
+use static_assertions::const_assert_eq;
+
+use crate::arch::{percpu::PerCpuStorage, x86_64::msr};
+
+/// A structure representing the per-CPU data for the `x86_64` architecture,
+/// at the start of the per-CPU area of each CPU. We can use this space to
+/// retrieve the base address of the per-CPU data area and to store the kernel
+/// and user stack pointers during a syscall.
+///
+/// The assembly code reads its fields at fixed offsets from GS (`gs:0x08` in
+/// `thread.asm` and `trap.asm`), so its layout is fixed with `repr(C)` and
+/// checked below.
+#[repr(C)]
 pub struct PerCpuArchData {
     /// The base address of the per-CPU data.
     pub percpu_base: usize,
@@ -17,16 +29,31 @@ pub struct PerCpuArchData {
     pub ustack: usize,
 }
 
-/// Initializes the per-CPU data area for the current CPU by setting up the GS
-/// segment register to point to the provided `percpu` data area.
+const_assert_eq!(offset_of!(PerCpuArchData, percpu_base), 0x00);
+const_assert_eq!(offset_of!(PerCpuArchData, kstack), 0x08);
+const_assert_eq!(offset_of!(PerCpuArchData, ustack), 0x10);
+
+/// Reserves the [`PerCpuArchData`] at the start of the per-CPU section. The
+/// linker script places the `.data.percpu.header` section before all the
+/// per-CPU variables, so the space it reserves always matches the size of the
+/// structure, and its offset is 0 (which a test checks).
+#[used]
+#[unsafe(link_section = ".data.percpu.header")]
+static HEADER: PerCpuStorage<PerCpuArchData> =
+    // SAFETY: The storage is placed in the per-CPU section, at its start.
+    unsafe { PerCpuStorage::new() };
+
+/// Initializes the per-CPU data area for the current CPU: writes its header,
+/// then sets up the GS segment register to point to it. The header is written
+/// first, so that GS never points to an area whose `gs:0` is not its base.
 ///
 /// # Safety
 /// The caller must ensure that the `percpu` pointer points to a valid per-CPU
 /// data area, accessible in both read and write mode, is properly aligned and
 /// is large enough to hold the per-CPU data structure. Additionally, the caller
 /// must ensure that this function is called only once per CPU.
-/// If you are not the [``crate::arch::percpu::setup``] function, you should not
-/// use this function at all, as it is intended for internal use only.
+/// If you are not the [``crate::arch::percpu::setup_at``] function, you should
+/// not use this function at all, as it is intended for internal use only.
 pub unsafe fn setup(percpu: *mut u8) {
     let percpu_start = percpu.addr() as u64;
     let arch_percpu = PerCpuArchData {
@@ -35,15 +62,19 @@ pub unsafe fn setup(percpu: *mut u8) {
         ustack: 0,
     };
 
-    msr::write(msr::Register::KERNEL_GS_BASE, percpu_start);
-    msr::write(msr::Register::GS_BASE, percpu_start);
-
-    // SAFETY: The pointer is valid, properly aligned, and is big enough
-    // to hold the architecture-specific per-CPU data structure.
+    // SAFETY: The pointer is valid, aligned like the per-CPU section, whose
+    // alignment is at least the one of the header, and the header is at its
+    // start, as checked by the tests.
     #[allow(clippy::cast_ptr_alignment)]
     unsafe {
         core::ptr::write(percpu.cast::<PerCpuArchData>(), arch_percpu);
     }
+
+    // `msr::write` is declared as not touching the memory: without the fence,
+    // the compiler could move the write of the header after it.
+    compiler_fence(Ordering::SeqCst);
+    msr::write(msr::Register::KERNEL_GS_BASE, percpu_start);
+    msr::write(msr::Register::GS_BASE, percpu_start);
 }
 
 /// Sets the kernel stack pointer for the current CPU by writing the provided
@@ -131,4 +162,15 @@ pub fn from_offset<T>(offset: usize) -> *const T {
         );
     }
     (percpu + offset) as *const T
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HEADER;
+    use crate::test::ktest;
+
+    #[ktest]
+    fn header_is_at_the_start_of_the_per_cpu_area() {
+        assert_eq!(HEADER.percpu_offset(), 0);
+    }
 }

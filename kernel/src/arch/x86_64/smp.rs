@@ -5,7 +5,10 @@ use core::{
 
 use macros::per_cpu;
 
-use crate::{arch::x86_64, config::MAX_CPUS};
+use crate::{
+    arch::{self, x86_64},
+    config::MAX_CPUS,
+};
 
 /// Request the bootloader to provide information about the system's CPUs, and
 /// to start them up. This will make our life way easier since we just have to
@@ -63,13 +66,18 @@ pub fn setup() {
     // Start the auxiliary processors by writing the entry point to the
     // APs' goto address. The APs will start executing code from this
     // address immediately after this change.
-    smp_response
+    //
+    // An AP sets up its per-CPU area before taking any lock, so the areas of
+    // all the APs are allocated (under a lock) before they start.
+    let aps = smp_response
         .cpus()
         .iter()
-        .filter(|cpu| cpu.lapic_id != smp_response.bsp_lapic_id())
-        .for_each(|cpu| {
-            cpu.goto_address.write(x86_64::ap_start);
-        });
+        .filter(|cpu| cpu.lapic_id != smp_response.bsp_lapic_id());
+    let areas = arch::percpu::allocate(cpu_count - 1);
+    aps.zip(areas).for_each(|(cpu, percpu)| {
+        cpu.extra.store(percpu as u64, Ordering::Relaxed);
+        cpu.goto_address.write(x86_64::ap_start);
+    });
 
     // Wait for the auxiliary processors to start up. We need to wait for them
     // to start up because during the initialization of the kernel, IPIs can be

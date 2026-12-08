@@ -234,6 +234,30 @@ of the bootstrap processor. Both kinds of counters use `DurationStats`
 and a recent maximum that the console resets each time it reads it, which is
 why the console must be its only reader.
 
+## Interrupt guards
+
+`arch::irq::IrqGuard` disables the interrupts of the current CPU while it is
+alive, and every spinlock and per-CPU access holds one (as well as
+`arch::irq::without`). The guards of a CPU are counted, like `preempt_count`
+in Linux: the interrupts are restored, to the state they had before the first
+guard, when the last one is dropped. The guards can therefore be dropped in any
+order, and a lock can be released while another one is still held.
+
+- A guard is neither `Send` nor `Sync`: dropping it changes the interrupts of
+  the CPU that runs it, which must be the one that created it. A future cannot
+  hold a lock or a per-CPU access across an `.await`.
+- A guard that is forgotten (`mem::forget`) stays counted forever: the
+  interrupts of its CPU are never restored.
+- The nesting is a per-CPU variable, so the guards are counted from the first
+  instruction of each CPU: setting up its per-CPU area is the first action of
+  every CPU, and takes no lock (see [per-CPU variables](percpu.md)).
+- The scheduler resumes a thread (`arch::thread::execute`) with the interrupts
+  disabled by `arch::irq::without_noguard`, not by a guard, and no guard alive:
+  the thread restores the interrupts of its own context, and its locks nest
+  from zero. The closure given to `without_noguard` must not return or keep a
+  guard. The lock of the thread is not held while it runs, and the executor is
+  polled with the interrupts enabled, like when the CPU has no thread to run.
+
 ## Locking
 
 The I/O APIC is only reachable through the lock of `IO_APIC`: its methods take

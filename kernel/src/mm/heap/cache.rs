@@ -54,6 +54,18 @@ pub struct CpuCache {
     registered: Cell<bool>,
 }
 
+// SAFETY: A cache can move to another thread, and so to another CPU:
+// - Its stacks only hold free objects of the heap: no other code references
+//   them, and any CPU can reuse or free them (see the documentation of the
+//   module). The pointers are only `!Send` by default.
+// - Its counters are atomic, and `registered` only tells whether the cache was
+//   published in `CACHES`.
+// - The address published in `CACHES` is the one of the copy of a CPU, a
+//   per-CPU variable which never moves: `with_stack` only publishes the copy of
+//   the current CPU, never a cache created elsewhere.
+// It is what lets the cache be a per-CPU variable, which requires `Send`.
+unsafe impl Send for CpuCache {}
+
 impl CpuCache {
     /// Creates an empty cache.
     #[must_use]

@@ -86,6 +86,8 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
   ([docs/exceptions.md](docs/exceptions.md)).
 - Physical memory managed by a buddy allocator, and a kernel heap with per-CPU
   caches.
+- Per-CPU variables set up as the first action of each CPU, with constant
+  initializers ([docs/percpu.md](docs/percpu.md)).
 - A 1000 Hz timer on each CPU, with one-shot and periodic timers.
 - A preemptive scheduler for kernel threads, and a per-CPU async executor.
 - PS/2 keyboard (QWERTY and AZERTY), framebuffer and serial logs.

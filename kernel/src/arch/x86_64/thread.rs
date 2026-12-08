@@ -2,11 +2,14 @@ use alloc::boxed::Box;
 use core::ptr::NonNull;
 
 use crate::{
-    arch::x86_64::{
-        cpu::{self, rflags},
-        gdt,
+    arch::{
+        irq,
+        x86_64::{
+            cpu::{self, rflags},
+            gdt,
+        },
     },
-    library::{align::PageAligned, stack::Stack},
+    library::{align::PageAligned, lock::spin::Spinlock, stack::Stack},
     scheduler::{self, task::TaskState},
 };
 
@@ -252,12 +255,20 @@ impl KernelThreadStart {
 /// This function panics if the thread does not have a saved trap frame in its
 /// context, which indicates that the thread is not in a state that can be
 /// executed (for example, if it has exited or if it is already running).
-pub fn execute(thread: &mut Thread) {
+pub fn execute(thread: &Spinlock<Thread>) {
+    // The context is taken, and put back, under the lock of the thread, but
+    // the lock is released while the thread runs.
     let saved_trap_frame = thread
+        .lock()
         .context
         .cpu
         .take()
         .expect("Trying to execute a thread that has no saved trap frame");
+
+    // The thread runs with the interrupts of its own context: no guard of the
+    // scheduler must be alive, otherwise the locks of the thread would be
+    // nested with it and never enable the interrupts again.
+    debug_assert_eq!(irq::guards(), 0);
 
     // Change the interrupt stack pointer to the thread's kernel stack and
     // resume the thread by restoring its saved trap frame. The thread will
@@ -272,7 +283,7 @@ pub fn execute(thread: &mut Thread) {
     // it can be resumed later. If the pointer returned by thread_resume
     // is null, it means that the thread has exited/failed and should not
     // be resumed again.
-    thread.context.cpu = NonNull::new(trap_frame_ptr);
+    thread.lock().context.cpu = NonNull::new(trap_frame_ptr);
 }
 
 /// Exits the current thread and switches to another thread.
@@ -284,6 +295,10 @@ pub fn execute(thread: &mut Thread) {
 pub fn exit() -> ! {
     scheduler::change_current_task_state(TaskState::Exited);
     scheduler::set_need_reschedule(true);
+
+    // The thread leaves its context for good: a guard still alive would never
+    // be dropped, and the next thread of the CPU would inherit its nesting.
+    debug_assert_eq!(irq::guards(), 0);
 
     // SAFETY: This function never returns, as it will switch to another thread
     // and should not cause any undefined behavior or memory safety issues.
