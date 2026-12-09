@@ -153,7 +153,8 @@ impl<T> PerCpu<T> {
         // - The pointer points to a valid value of type `T`
         // - We don't violate any aliasing rules by creating a reference to it
         // We encapsulate the reference into a `PerCpuGuard` to ensure that
-        // preemption is disabled while the reference is alive.
+        // the interrupts, and therefore the preemption, are disabled while
+        // the reference is alive.
         let inner = unsafe { self.local_unchecked().as_ref().unwrap_unchecked() };
         PerCpuGuard::new(irq_guard, inner)
     }
@@ -183,9 +184,11 @@ pub struct PerCpuGuard<'a, T> {
     /// A reference to the per-CPU variable for the current CPU.
     inner: &'a T,
 
-    /// A guard that disables preemption and interrupts while the per-CPU
-    /// variable is accessed, and restores the previous state when the guard
-    /// is dropped.
+    /// A guard that disables the interrupts while the per-CPU variable is
+    /// accessed, and restores their previous state when the guard is dropped.
+    /// It also prevents the preemption: no trap can return to the scheduler.
+    /// A `PreemptGuard` alone would not be enough, since some variables are
+    /// also used by the interrupt handlers.
     _irq_guard: IrqGuard,
 
     /// Makes the guard neither [`Send`] nor [`Sync`], whatever `T` and the
@@ -196,7 +199,6 @@ pub struct PerCpuGuard<'a, T> {
 impl<'a, T> PerCpuGuard<'a, T> {
     #[must_use]
     fn new(irq_guard: IrqGuard, inner: &'a T) -> Self {
-        // TODO: Disable preemption
         Self {
             inner,
             _irq_guard: irq_guard,
@@ -210,12 +212,6 @@ impl<T> Deref for PerCpuGuard<'_, T> {
 
     fn deref(&self) -> &Self::Target {
         self.inner
-    }
-}
-
-impl<T> Drop for PerCpuGuard<'_, T> {
-    fn drop(&mut self) {
-        // TODO: Reenable preemption
     }
 }
 
