@@ -27,10 +27,13 @@ area.
 - The area starts with a header that belongs to the architecture
   (`PerCpuArchData` on x86_64): the base of the area at offset 0, read by
   `local()` to find the area, the stack pointers used by the assembly code
-  at offsets 0x08 and 0x10, and the counter of the preemption guards at offset
-  0x18 (see [preemption](preemption.md)). It is reserved by a static of its own, placed first
-  by the linker, so the space reserved always matches the structure. Its
-  layout is `repr(C)` and its offsets are checked at compile time.
+  at offsets 0x08 and 0x10, and the counters of the preemption guards at
+  offset 0x18 (see [preemption](preemption.md)) and of the interrupt guards at
+  offset 0x20 (see [interrupts](interrupts.md#interrupt-guards)), each updated
+  by a single instruction relative to GS. It is reserved by a static of its
+  own, placed first by the linker, so the space reserved always matches the
+  structure. Its layout is `repr(C)` and its offsets are checked at compile
+  time.
 - The section is aligned like its most aligned variable, as computed by the
   linker (`__percpu_align`), and so is each area: a variable aligned in the
   section stays aligned in every area. A variable cannot be aligned on more
@@ -39,9 +42,9 @@ area.
 
 ## Setup
 
-Every lock and interrupt guard uses the per-CPU variables (the guards of a CPU
-are counted in one of them, see [interrupts](interrupts.md#interrupt-guards)),
-so the per-CPU area of a CPU is set up as its first action, before any lock:
+Every lock and interrupt guard uses the per-CPU area (the guards of a CPU are
+counted in its header, see [interrupts](interrupts.md#interrupt-guards)), so
+the per-CPU area of a CPU is set up as its first action, before any lock:
 
 - The area of the bootstrap processor is reserved by the linker at the start
   of `.bss`, so it is set up (`arch::percpu::setup`) before any allocator
@@ -58,11 +61,10 @@ be constructed yet, and the order of the constructors does not matter. A value
 that must be computed at run time can use a `LazyCell`.
 
 A known gap, deliberately ignored: a non-maskable interrupt, or a panic, before
-`setup_at` returns would take an interrupt guard (the log is behind a lock)
-while the per-CPU area of the CPU is not set up yet, or before `NESTING` is
-constructed in it. The window is a few instructions at the start of each CPU,
-before the kernel enables anything that could send an NMI, so the risk is
-considered negligible.
+`setup_at` writes the header would take an interrupt guard (the log is behind a
+lock) while the per-CPU area of the CPU is not set up yet. The window is a few
+instructions at the start of each CPU, before the kernel enables anything that
+could send an NMI, so the risk is considered negligible.
 
 ## Rules
 
@@ -73,5 +75,5 @@ considered negligible.
   an `unsafe impl Send`, like the cache of the kernel heap.
 - The guard returned by `local()` is neither `Send` nor `Sync`: its reference
   is only valid on the CPU that created it.
-- Code that cannot take a guard (the interrupt guards themselves, the kernel
-  heap) uses `local_unchecked()`, with the interrupts disabled.
+- Code that cannot take a guard (the kernel heap) uses `local_unchecked()`,
+  with the interrupts disabled. The interrupt guards use the header instead.
