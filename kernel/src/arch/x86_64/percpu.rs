@@ -28,11 +28,18 @@ pub struct PerCpuArchData {
 
     /// The saved user stack pointer to restore when returning from a syscall.
     pub ustack: usize,
+
+    /// The number of preemption guards alive on this CPU (see
+    /// [`crate::scheduler::preempt`]). It is updated with a single
+    /// instruction relative to GS, so that the thread cannot move to another
+    /// CPU between reading the address of the counter and writing it.
+    pub preempt_count: usize,
 }
 
 const_assert_eq!(offset_of!(PerCpuArchData, percpu_base), 0x00);
 const_assert_eq!(offset_of!(PerCpuArchData, kstack), 0x08);
 const_assert_eq!(offset_of!(PerCpuArchData, ustack), 0x10);
+const_assert_eq!(offset_of!(PerCpuArchData, preempt_count), 0x18);
 
 /// Reserves the [`PerCpuArchData`] at the start of the per-CPU section. The
 /// linker script places the `.data.percpu.header` section before all the
@@ -61,6 +68,7 @@ pub unsafe fn setup(percpu: *mut u8) {
         percpu_base: percpu.addr(),
         kstack: 0,
         ustack: 0,
+        preempt_count: 0,
     };
 
     // SAFETY: The pointer is valid, aligned like the per-CPU section, whose
@@ -140,6 +148,55 @@ pub unsafe fn set_ustack(ustack: usize) {
         in(reg) ustack,
         options(nostack, preserves_flags)
     );
+}
+
+/// Increments the preemption counter of the current CPU (see
+/// [`PerCpuArchData::preempt_count`]).
+///
+/// A single `inc` cannot be split by an interrupt, so the counter of the CPU
+/// that runs the instruction is the one incremented, even if the thread moves
+/// to another CPU just before or just after. The assembly is not declared as
+/// leaving the memory untouched: the compiler cannot move the accesses of the
+/// critical section before it.
+///
+/// The per-CPU data area must have been initialized with [`setup`].
+pub fn preempt_increment() {
+    // SAFETY: The per-CPU data area is initialized, and offset 0x18 always
+    // contains the preemption counter.
+    unsafe {
+        core::arch::asm!("inc qword ptr gs:0x18", options(nostack));
+    }
+}
+
+/// Decrements the preemption counter of the current CPU (see
+/// [`preempt_increment`], whose properties it shares).
+///
+/// The per-CPU data area must have been initialized with [`setup`].
+pub fn preempt_decrement() {
+    // SAFETY: The per-CPU data area is initialized, and offset 0x18 always
+    // contains the preemption counter.
+    unsafe {
+        core::arch::asm!("dec qword ptr gs:0x18", options(nostack));
+    }
+}
+
+/// Returns the preemption counter of the current CPU (see
+/// [`PerCpuArchData::preempt_count`]).
+///
+/// The per-CPU data area must have been initialized with [`setup`].
+#[must_use]
+pub fn preempt_count() -> usize {
+    let count: usize;
+    // SAFETY: The per-CPU data area is initialized, and offset 0x18 always
+    // contains the preemption counter.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, gs:0x18",
+            out(reg) count,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    count
 }
 
 /// See [`crate::arch::percpu::from_offset`] for documentation.

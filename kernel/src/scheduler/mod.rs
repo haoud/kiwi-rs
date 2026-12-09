@@ -13,6 +13,7 @@ use crate::{
 
 pub mod load;
 pub mod policy;
+pub mod preempt;
 pub mod task;
 
 /// A trait that defines the behavior of a scheduler policy. A scheduler policy
