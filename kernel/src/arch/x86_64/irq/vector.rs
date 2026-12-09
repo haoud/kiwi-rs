@@ -6,7 +6,7 @@
 //! |---------------|--------------------------------------------------------------|
 //! | `0x00..=0x1F` | CPU exceptions ([`Vector::EXCEPTIONS`])                       |
 //! | `0x20..=0xDF` | Devices, allocated on demand ([`Vector::DEVICES`])            |
-//! | `0xE0..=0xEF` | System interrupts of the CPU, at fixed vectors ([`Vector::SYSTEM`]), such as the timer ([`Vector::TIMER`]) |
+//! | `0xE0..=0xEF` | System interrupts of the CPU, at fixed vectors ([`Vector::SYSTEM`]), such as the timer ([`Vector::TIMER`]) and the yield of a thread ([`Vector::YIELD`]) |
 //! | `0xF0..=0xFE` | Legacy PIC, masked: only its spurious interrupts ([`Vector::LEGACY_PIC`]) |
 //! | `0xFF`        | Spurious interrupt of the local APIC ([`Vector::SPURIOUS`]), and of the IRQ 15 of the PIC |
 //!
@@ -45,8 +45,19 @@ impl Vector {
     /// are ignored the same way, so they can share it.
     pub const LEGACY_PIC: Range<u8> = 0xF0..0xFF;
 
+    /// The vector of the software interrupt with which a thread gives up its
+    /// CPU (see [`crate::arch::thread::yield_now`]). It is raised by an `int`
+    /// instruction, never by the local APIC, so it has no end of interrupt.
+    /// It must not use an interrupt stack: the context of the thread is saved
+    /// on its own stack when it returns to the scheduler.
+    pub const YIELD: Self = Self(0xE0);
+
     /// The vector of the timer of the local APIC (the same as in Linux).
     pub const TIMER: Self = Self(0xEC);
+
+    /// A system vector that never has a handler, reserved to test what
+    /// happens to an unexpected system interrupt.
+    pub const UNUSED: Self = Self(0xEF);
 
     /// The spurious interrupt vector of the local APIC. Its low nibble must be
     /// `0xF` on old processors.
@@ -90,3 +101,5 @@ const_assert!(Vector::DEVICES.end == Vector::SYSTEM.start);
 const_assert!(Vector::SYSTEM.end == Vector::LEGACY_PIC.start);
 const_assert!(Vector::LEGACY_PIC.end == Vector::SPURIOUS.0);
 const_assert!(Vector::SYSTEM.start <= Vector::TIMER.0 && Vector::TIMER.0 < Vector::SYSTEM.end);
+const_assert!(Vector::SYSTEM.start <= Vector::YIELD.0 && Vector::YIELD.0 < Vector::SYSTEM.end);
+const_assert!(Vector::SYSTEM.start <= Vector::UNUSED.0 && Vector::UNUSED.0 < Vector::SYSTEM.end);
