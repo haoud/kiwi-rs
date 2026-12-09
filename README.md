@@ -89,7 +89,9 @@ architecture-specific code (`kernel/src/arch/x86_64`) from a generic interface
 - Per-CPU variables set up as the first action of each CPU, with constant
   initializers ([docs/percpu.md](docs/percpu.md)).
 - A 1000 Hz timer on each CPU, with one-shot and periodic timers.
-- A preemptive scheduler for kernel threads, and a per-CPU async executor.
+- A preemptive scheduler for kernel threads, whose preemption can be disabled
+  without disabling the interrupts ([docs/preemption.md](docs/preemption.md)),
+  and a per-CPU async executor.
 - PS/2 keyboard (QWERTY and AZERTY), framebuffer and serial logs.
 - An optional debug console with a text user interface
   ([Ratatui](https://ratatui.rs)), enabled with `make run-debug`: it monitors

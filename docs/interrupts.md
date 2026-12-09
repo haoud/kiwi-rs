@@ -243,7 +243,9 @@ alive, and every spinlock and per-CPU access holds one (as well as
 `arch::irq::without`). The guards of a CPU are counted, like `preempt_count`
 in Linux: the interrupts are restored, to the state they had before the first
 guard, when the last one is dropped. The guards can therefore be dropped in any
-order, and a lock can be released while another one is still held.
+order, and a lock can be released while another one is still held. To prevent
+the preemption of a thread without disabling the interrupts, use a preemption
+guard instead (see [preemption](preemption.md)).
 
 - A guard is neither `Send` nor `Sync`: dropping it changes the interrupts of
   the CPU that runs it, which must be the one that created it. A future cannot
