@@ -44,6 +44,11 @@ It counts the interrupts without line (timer, spurious and unexpected
 interrupts) with `irq::stats::record`, and provides the cycle counter used to
 time the handlers (`arch::target::time::timestamp` and `timestamp_frequency`).
 
+The [interrupt guards](#interrupt-guards) count themselves in the per-CPU
+header with `arch::target::percpu::irq_guard_enter(enabled)`,
+`irq_guard_exit() -> Option<bool>` (the state to restore after the last guard)
+and `irq_guards()`.
+
 ## Requesting an interrupt line
 
 ```rust
@@ -252,9 +257,13 @@ guard instead (see [preemption](preemption.md)).
   hold a lock or a per-CPU access across an `.await`.
 - A guard that is forgotten (`mem::forget`) stays counted forever: the
   interrupts of its CPU are never restored.
-- The nesting is a per-CPU variable, so the guards are counted from the first
-  instruction of each CPU: setting up its per-CPU area is the first action of
-  every CPU, and takes no lock (see [per-CPU variables](percpu.md)).
+- The nesting is one word of the per-CPU header (`gs:0x20` on x86_64): bit 0
+  is the state of the interrupts before the first guard, the other bits count
+  the guards. The first guard writes both at once, and a guard is dropped with
+  a single `xadd`, so a non-maskable interrupt that takes guards always finds
+  a consistent nesting.
+- The guards are counted from the first instruction of each CPU, which sets up
+  its per-CPU area without a lock (see [per-CPU variables](percpu.md)).
 - The scheduler resumes a thread (`arch::thread::execute`) with the interrupts
   disabled by `arch::irq::without_noguard`, not by a guard, and no guard alive:
   the thread restores the interrupts of its own context, and its locks nest

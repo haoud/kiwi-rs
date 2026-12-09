@@ -13,7 +13,9 @@
 //!   functions of the architecture in `arch::target::irq`, which are listed in
 //!   `docs/interrupts.md`: `check_line`, `activate_line` and `deactivate_line`
 //!   for the lines, `end_of_interrupt`, and `instruction_pointer` and
-//!   `from_user` for the state of the interrupted code (`Frame`).
+//!   `from_user` for the state of the interrupted code (`Frame`). The guards
+//!   count themselves with `irq_guard_enter`, `irq_guard_exit` and
+//!   `irq_guards`, in `arch::target::percpu`.
 //!
 //! See `docs/interrupts.md`.
 pub mod context;
@@ -22,67 +24,24 @@ pub mod handler;
 pub mod line;
 pub mod stats;
 
-use core::{
-    cell::Cell,
-    marker::PhantomData,
-    sync::atomic::{Ordering, compiler_fence},
-};
+use core::marker::PhantomData;
 
 pub use context::Context;
 pub use descriptor::handle;
 pub use handler::{Handler, IrqStatus};
 pub use line::{Error, Line, Registration, request};
-use macros::per_cpu;
 
 use crate::arch;
-
-/// The nesting of the [`IrqGuard`]s of a CPU.
-///
-/// Like `preempt_count` in Linux, it is what lets the guards be dropped in any
-/// order: the interrupts are only restored once the last guard is dropped, and
-/// to the state they had when the first one was created.
-struct Nesting {
-    /// The number of guards alive on this CPU.
-    depth: Cell<usize>,
-
-    /// The state of the interrupts when the first guard was created. It is
-    /// only meaningful while `depth` is not zero.
-    state: Cell<State>,
-}
-
-/// The nesting of the guards of each CPU.
-#[per_cpu]
-static NESTING: Nesting = Nesting {
-    depth: Cell::new(0),
-    state: Cell::new(State::Disabled),
-};
 
 /// Returns the number of [`IrqGuard`]s alive on the current CPU. It is meant
 /// for assertions: no guard may be alive when a thread is resumed, otherwise
 /// it would run with the nesting of the scheduler.
+///
+/// A value that is not zero is stable: the interrupts are disabled, so the
+/// code stays on its CPU.
 #[must_use]
 pub fn guards() -> usize {
-    let state = save_and_disable();
-    // SAFETY: The interrupts are disabled, so the CPU cannot change.
-    let depth = unsafe { local_nesting() }.depth.get();
-    // SAFETY: The interrupts were in this state when the function was called.
-    unsafe { restore(state) };
-    depth
-}
-
-/// Returns the nesting of the current CPU.
-///
-/// # Safety
-/// The interrupts must be disabled for as long as the returned reference is
-/// used, so that the code is not moved to another CPU, nor interrupted by a
-/// handler that uses the guards (which restore the nesting they found before
-/// returning).
-unsafe fn local_nesting() -> &'static Nesting {
-    // SAFETY: The variable is initialized, since the per-CPU area of each CPU
-    // is set up as its first action (`arch::percpu::setup_at`), and only the
-    // current CPU accesses its own copy, with its interrupts disabled. It
-    // cannot use `PerCpu::local`, which takes a guard.
-    unsafe { NESTING.local_unchecked().as_ref().unwrap_unchecked() }
+    arch::target::percpu::irq_guards()
 }
 
 /// A guard that disables IRQs for the duration of its lifetime, and restores
@@ -93,6 +52,10 @@ unsafe fn local_nesting() -> &'static Nesting {
 /// are dropped. A guard cannot be sent to another thread, because dropping it
 /// changes the state of the interrupts of the CPU that runs it, which is the
 /// one that created it.
+///
+/// Like `preempt_count` in Linux, the guards of a CPU are counted, with the
+/// state of the interrupts before the first one, in the per-CPU header of the
+/// architecture.
 ///
 /// This is useful for ensuring that IRQs are properly disabled and re-enabled
 /// in a safe and ergonomic way.
@@ -110,21 +73,9 @@ impl IrqGuard {
     #[must_use]
     pub fn new() -> Self {
         let state = save_and_disable();
-        // SAFETY: The interrupts have just been disabled.
-        let nesting = unsafe { local_nesting() };
-
-        // A non-maskable interrupt can arrive between any two of these steps,
-        // and its handler takes guards (the log is behind a lock). The depth
-        // is raised before the state is saved, so that such a guard nests
-        // instead of overwriting the state with the one it finds (the
-        // interrupts are already disabled). The fence keeps the compiler from
-        // reordering the stores.
-        let depth = nesting.depth.get();
-        nesting.depth.set(depth + 1);
-        compiler_fence(Ordering::SeqCst);
-        if depth == 0 {
-            nesting.state.set(state);
-        }
+        // SAFETY: The interrupts have just been disabled, and the per-CPU area
+        // is set up as the first action of each CPU.
+        unsafe { arch::target::percpu::irq_guard_enter(state == State::Enabled) };
         Self { _cpu: PhantomData }
     }
 }
@@ -137,21 +88,11 @@ impl Default for IrqGuard {
 
 impl Drop for IrqGuard {
     fn drop(&mut self) {
-        // The interrupts are disabled by this guard, or by another one of the
-        // CPU that is still alive.
-        // SAFETY: The interrupts are disabled.
-        let nesting = unsafe { local_nesting() };
-
-        // The state is read while the guard is still counted, so that a
-        // non-maskable interrupt in between nests (see `new`).
-        let depth = nesting.depth.get() - 1;
-        let state = nesting.state.get();
-        compiler_fence(Ordering::SeqCst);
-        nesting.depth.set(depth);
-        if depth == 0 {
+        // SAFETY: This guard is counted, and keeps the interrupts disabled.
+        if let Some(enabled) = unsafe { arch::target::percpu::irq_guard_exit() } {
             // SAFETY: This is the state before the first guard, whose caller
             // could handle the interrupts it had enabled.
-            unsafe { restore(state) };
+            unsafe { restore(State::from(enabled)) };
         }
     }
 }
@@ -161,6 +102,16 @@ impl Drop for IrqGuard {
 pub enum State {
     Enabled,
     Disabled,
+}
+
+impl From<bool> for State {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            State::Enabled
+        } else {
+            State::Disabled
+        }
+    }
 }
 
 /// Wait for an interrupt.
@@ -366,6 +317,17 @@ mod tests {
             assert!(!enabled(), "A guard enabled the interrupts in `without`");
         });
         assert!(enabled());
+    }
+
+    #[ktest]
+    fn without_counts_its_guard() {
+        enable();
+        let outer = IrqGuard::new();
+        assert_eq!(without(guards), 2);
+        assert_eq!(guards(), 1);
+        drop(outer);
+        assert_eq!(without(guards), 1);
+        assert_eq!(guards(), 0);
     }
 
     #[ktest]

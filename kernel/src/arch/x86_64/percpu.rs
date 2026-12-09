@@ -34,12 +34,27 @@ pub struct PerCpuArchData {
     /// instruction relative to GS, so that the thread cannot move to another
     /// CPU between reading the address of the counter and writing it.
     pub preempt_count: usize,
+
+    /// The nesting of the interrupt guards of this CPU (see
+    /// [`crate::arch::irq::IrqGuard`]): bit 0 ([`IRQ_STATE_ENABLED`]) is set if
+    /// the interrupts were enabled before the first guard, and is stale while
+    /// no guard is alive; the other bits count the guards, in units of
+    /// [`IRQ_DEPTH_ONE`]. One word lets the first guard write both at once.
+    pub irq_nesting: usize,
 }
 
 const_assert_eq!(offset_of!(PerCpuArchData, percpu_base), 0x00);
 const_assert_eq!(offset_of!(PerCpuArchData, kstack), 0x08);
 const_assert_eq!(offset_of!(PerCpuArchData, ustack), 0x10);
 const_assert_eq!(offset_of!(PerCpuArchData, preempt_count), 0x18);
+const_assert_eq!(offset_of!(PerCpuArchData, irq_nesting), 0x20);
+
+/// The bit of [`PerCpuArchData::irq_nesting`] set if the interrupts were
+/// enabled before the first guard.
+const IRQ_STATE_ENABLED: usize = 1;
+
+/// The value one guard adds to [`PerCpuArchData::irq_nesting`].
+const IRQ_DEPTH_ONE: usize = 2;
 
 /// Reserves the [`PerCpuArchData`] at the start of the per-CPU section. The
 /// linker script places the `.data.percpu.header` section before all the
@@ -69,6 +84,7 @@ pub unsafe fn setup(percpu: *mut u8) {
         kstack: 0,
         ustack: 0,
         preempt_count: 0,
+        irq_nesting: 0,
     };
 
     // SAFETY: The pointer is valid, aligned like the per-CPU section, whose
@@ -199,6 +215,73 @@ pub fn preempt_count() -> usize {
     count
 }
 
+/// Counts a new interrupt guard on the current CPU (see
+/// [`PerCpuArchData::irq_nesting`]), and saves `enabled`, the state of the
+/// interrupts before it, if it is the first one.
+///
+/// A non-maskable interrupt, whose handler can take guards, cannot corrupt the
+/// nesting: before the single write of the first guard, it finds no guard and
+/// leaves none; after, its guards nest.
+///
+/// # Safety
+/// The interrupts must be disabled, so that the thread stays on its CPU
+/// between reading the nesting and writing it, and the per-CPU data area must
+/// have been initialized with [`setup`].
+pub unsafe fn irq_guard_enter(enabled: bool) {
+    // SAFETY: The caller guarantees that the interrupts are disabled and that
+    // the per-CPU data area is initialized.
+    unsafe {
+        if irq_nesting() < IRQ_DEPTH_ONE {
+            set_irq_nesting(IRQ_DEPTH_ONE | usize::from(enabled));
+        } else {
+            core::arch::asm!(
+                "add qword ptr gs:0x20, {}",
+                const IRQ_DEPTH_ONE,
+                options(nostack)
+            );
+        }
+    }
+}
+
+/// Uncounts an interrupt guard of the current CPU (see
+/// [`PerCpuArchData::irq_nesting`]). If it was the last one, returns whether
+/// the interrupts were enabled before the first guard.
+///
+/// A single `xadd` reads the nesting and lowers it, so no interrupt comes in
+/// between; `lock` is useless, since only this CPU accesses it.
+///
+/// # Safety
+/// A guard must be counted, and the per-CPU data area must have been
+/// initialized with [`setup`].
+#[must_use = "The interrupts must be restored after the last guard"]
+pub unsafe fn irq_guard_exit() -> Option<bool> {
+    let mut nesting = IRQ_DEPTH_ONE.wrapping_neg();
+    // SAFETY: The caller guarantees that the per-CPU data area is initialized,
+    // and offset 0x20 always contains the nesting of the interrupt guards.
+    unsafe {
+        core::arch::asm!(
+            "xadd qword ptr gs:0x20, {}",
+            inout(reg) nesting,
+            options(nostack)
+        );
+    }
+    debug_assert!(
+        nesting >= IRQ_DEPTH_ONE,
+        "More interrupt guards dropped than created"
+    );
+    (nesting < 2 * IRQ_DEPTH_ONE).then_some(nesting & IRQ_STATE_ENABLED != 0)
+}
+
+/// Returns the number of interrupt guards alive on the current CPU (see
+/// [`PerCpuArchData::irq_nesting`]).
+///
+/// The per-CPU data area must have been initialized with [`setup`].
+#[must_use]
+pub fn irq_guards() -> usize {
+    // SAFETY: The per-CPU data area is initialized.
+    unsafe { irq_nesting() / IRQ_DEPTH_ONE }
+}
+
 /// See [`crate::arch::percpu::from_offset`] for documentation.
 #[must_use]
 pub fn from_offset<T>(offset: usize) -> *const T {
@@ -221,13 +304,92 @@ pub fn from_offset<T>(offset: usize) -> *const T {
     (percpu + offset) as *const T
 }
 
+/// Reads [`PerCpuArchData::irq_nesting`] of the current CPU.
+///
+/// # Safety
+/// The per-CPU data area must have been initialized with [`setup`].
+unsafe fn irq_nesting() -> usize {
+    let nesting: usize;
+    // SAFETY: The per-CPU data area is initialized, and offset 0x20 always
+    // contains the nesting of the interrupt guards.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, gs:0x20",
+            out(reg) nesting,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    nesting
+}
+
+/// Writes [`PerCpuArchData::irq_nesting`] of the current CPU.
+///
+/// # Safety
+/// The per-CPU data area must have been initialized with [`setup`].
+unsafe fn set_irq_nesting(nesting: usize) {
+    // SAFETY: The per-CPU data area is initialized, and offset 0x20 always
+    // contains the nesting of the interrupt guards.
+    unsafe {
+        core::arch::asm!(
+            "mov gs:0x20, {}",
+            in(reg) nesting,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::HEADER;
-    use crate::test::ktest;
+    use super::{
+        HEADER, IRQ_DEPTH_ONE, IRQ_STATE_ENABLED, PerCpuArchData, from_offset, set_irq_nesting,
+    };
+    use crate::{
+        arch::irq::{self, IrqGuard},
+        test::ktest,
+    };
+
+    /// Reads the nesting through the header rather than its offset from GS,
+    /// so that the tests check that both agree.
+    fn nesting() -> usize {
+        // SAFETY: The header starts the initialized per-CPU area of the CPU.
+        // The callers read it with no guard alive, or with the interrupts
+        // disabled, so on a CPU they stay on.
+        unsafe { (*from_offset::<PerCpuArchData>(0)).irq_nesting }
+    }
 
     #[ktest]
     fn header_is_at_the_start_of_the_per_cpu_area() {
         assert_eq!(HEADER.percpu_offset(), 0);
+    }
+
+    #[ktest]
+    fn interrupt_guards_are_counted_in_the_header() {
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        let outer = IrqGuard::new();
+        assert_eq!(nesting(), IRQ_DEPTH_ONE | IRQ_STATE_ENABLED);
+        let inner = IrqGuard::new();
+        assert_eq!(nesting(), (2 * IRQ_DEPTH_ONE) | IRQ_STATE_ENABLED);
+        drop(outer);
+        assert_eq!(nesting(), IRQ_DEPTH_ONE | IRQ_STATE_ENABLED);
+        drop(inner);
+        assert!(irq::enabled());
+        assert_eq!(nesting() / IRQ_DEPTH_ONE, 0);
+    }
+
+    #[ktest]
+    fn the_first_interrupt_guard_overwrites_the_state_left_by_the_last_one() {
+        // The last guard leaves the state bit behind, here as if the
+        // interrupts were enabled: the next first guard must overwrite it.
+        let (first, after) = irq::without_noguard(|| {
+            // SAFETY: The interrupts are disabled and no guard is alive.
+            unsafe { set_irq_nesting(IRQ_STATE_ENABLED) };
+            let guard = IrqGuard::new();
+            let first = nesting();
+            drop(guard);
+            (first, irq::enabled())
+        });
+        assert_eq!(first, IRQ_DEPTH_ONE);
+        assert!(!after, "The last guard enabled the interrupts");
     }
 }
