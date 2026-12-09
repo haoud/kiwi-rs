@@ -340,11 +340,56 @@ unsafe fn set_irq_nesting(nesting: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::HEADER;
-    use crate::test::ktest;
+    use super::{
+        HEADER, IRQ_DEPTH_ONE, IRQ_STATE_ENABLED, PerCpuArchData, from_offset, set_irq_nesting,
+    };
+    use crate::{
+        arch::irq::{self, IrqGuard},
+        test::ktest,
+    };
+
+    /// Reads the nesting through the header rather than its offset from GS,
+    /// so that the tests check that both agree.
+    fn nesting() -> usize {
+        // SAFETY: The header starts the initialized per-CPU area of the CPU.
+        // The callers read it with no guard alive, or with the interrupts
+        // disabled, so on a CPU they stay on.
+        unsafe { (*from_offset::<PerCpuArchData>(0)).irq_nesting }
+    }
 
     #[ktest]
     fn header_is_at_the_start_of_the_per_cpu_area() {
         assert_eq!(HEADER.percpu_offset(), 0);
+    }
+
+    #[ktest]
+    fn interrupt_guards_are_counted_in_the_header() {
+        // SAFETY: The interrupts are enabled in the test threads.
+        unsafe { irq::enable() };
+        let outer = IrqGuard::new();
+        assert_eq!(nesting(), IRQ_DEPTH_ONE | IRQ_STATE_ENABLED);
+        let inner = IrqGuard::new();
+        assert_eq!(nesting(), (2 * IRQ_DEPTH_ONE) | IRQ_STATE_ENABLED);
+        drop(outer);
+        assert_eq!(nesting(), IRQ_DEPTH_ONE | IRQ_STATE_ENABLED);
+        drop(inner);
+        assert!(irq::enabled());
+        assert_eq!(nesting() / IRQ_DEPTH_ONE, 0);
+    }
+
+    #[ktest]
+    fn the_first_interrupt_guard_overwrites_the_state_left_by_the_last_one() {
+        // The last guard leaves the state bit behind, here as if the
+        // interrupts were enabled: the next first guard must overwrite it.
+        let (first, after) = irq::without_noguard(|| {
+            // SAFETY: The interrupts are disabled and no guard is alive.
+            unsafe { set_irq_nesting(IRQ_STATE_ENABLED) };
+            let guard = IrqGuard::new();
+            let first = nesting();
+            drop(guard);
+            (first, irq::enabled())
+        });
+        assert_eq!(first, IRQ_DEPTH_ONE);
+        assert!(!after, "The last guard enabled the interrupts");
     }
 }
