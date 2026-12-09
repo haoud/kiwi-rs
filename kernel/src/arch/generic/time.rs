@@ -57,7 +57,7 @@ fn convert_cycles(cycles: u64, frequency: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{convert_cycles, timestamp, timestamp_frequency};
-    use crate::{arch::irq, test::ktest};
+    use crate::{scheduler::preempt, test::ktest};
 
     #[ktest]
     fn cycles_are_converted_into_nanoseconds() {
@@ -81,7 +81,7 @@ mod tests {
     #[ktest]
     fn timestamps_of_a_cpu_increase() {
         // Two timestamps are only comparable on the same CPU.
-        let (first, second) = irq::without(|| (timestamp(), timestamp()));
+        let (first, second) = preempt::without(|| (timestamp(), timestamp()));
         assert!(second >= first);
     }
 }

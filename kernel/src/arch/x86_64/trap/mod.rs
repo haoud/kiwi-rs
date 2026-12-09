@@ -13,7 +13,7 @@ use crate::{
         tss::InterruptStack,
     },
     library::lock::spin::Spinlock,
-    scheduler::{self, task::TaskState},
+    scheduler::{self, preempt, task::TaskState},
 };
 
 mod report;
@@ -324,7 +324,8 @@ pub enum TrapExit {
     /// Resume the interrupted code directly, even if it is a thread. This is
     /// required when the handler runs on an interrupt stack: the context of
     /// the thread must not be saved there, since the next trap using the
-    /// same interrupt stack would overwrite it.
+    /// same interrupt stack would overwrite it. It is also what a thread
+    /// with the preemption disabled gets (see [`trap_handler`]).
     Resume = 0,
 
     /// If a thread was interrupted, save its context and return to the
@@ -342,6 +343,11 @@ pub enum TrapExit {
 /// trap (see [`x86_64::percpu::PerCpuArchData::kstack`]): it is zero unless
 /// the trap interrupted a thread.
 ///
+/// A thread with a preemption guard alive (see [`crate::scheduler::preempt`])
+/// is always resumed: [`TrapExit::Scheduler`] becomes [`TrapExit::Resume`].
+/// A fault only returns [`TrapExit::Scheduler`] to kill the thread, which it
+/// never does with the preemption disabled (see [`is_killable_thread`]).
+///
 /// # Safety
 /// This function should only be called by the assembly code defined in the
 /// `asm/trap.asm` file, and you should not use it directly in Rust code. It
@@ -354,10 +360,15 @@ pub unsafe extern "C" fn trap_handler(
     scheduler_stack: usize,
 ) -> TrapExit {
     let vector = (frame.data & 0xFF) as u8;
-    if vector < Exception::VECTORS {
+    let exit = if vector < Exception::VECTORS {
         exception(vector, frame, scheduler_stack != 0)
     } else {
         x86_64::irq::dispatch(x86_64::irq::Vector::new(vector), frame)
+    };
+    if exit == TrapExit::Scheduler && preempt::count() != 0 {
+        TrapExit::Resume
+    } else {
+        exit
     }
 }
 
@@ -443,6 +454,10 @@ fn fault(vector: u8, frame: &InterruptFrame, thread: bool) -> TrapExit {
 ///   (which disables the interrupts), or be in a section that must not be
 ///   interrupted: the kernel cannot know which locks would never be released,
 ///   nor which state would be left inconsistent.
+/// - The preemption was enabled, for the same reasons. A thread killed with the
+///   preemption disabled would also leave its CPU unpreemptible for good, and
+///   the trap would resume it at the faulting instruction (see
+///   [`trap_handler`]).
 ///
 /// The resources owned by a killed thread (its closure, the memory it
 /// allocated...) are leaked, since the kernel cannot unwind its stack.
@@ -450,21 +465,19 @@ fn is_killable_thread(frame: &InterruptFrame, thread: bool) -> bool {
     thread
         && frame.cs.0 == u64::from(gdt::Selector::KERNEL_CODE.value())
         && frame.rflags.contains(rflags::Flags::IF)
+        && preempt::count() == 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::Exception;
-    use crate::{
-        arch::{irq, x86_64::percpu},
-        test::ktest,
-    };
+    use crate::{arch::x86_64::percpu, scheduler::preempt, test::ktest};
 
     #[ktest]
     fn a_trap_that_resumes_a_thread_restores_its_scheduler_stack() {
-        // The tests run in a thread. The interrupts are disabled so that it
+        // The tests run in a thread. The preemption is disabled so that it
         // does not move to another CPU, whose scheduler has another stack.
-        irq::without(|| {
+        preempt::without(|| {
             let kstack = percpu::kstack();
             assert_ne!(kstack, 0);
             // SAFETY: A breakpoint only raises an exception, after which the

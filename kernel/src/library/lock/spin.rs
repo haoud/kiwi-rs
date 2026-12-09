@@ -99,8 +99,10 @@ impl<T: ?Sized> Spinlock<T> {
     /// the guard will fall out of scope.
     ///
     /// The interrupts of the current CPU are disabled while the guard exists,
-    /// and their previous state is restored when it is dropped. This is what
-    /// makes a spinlock safe to use anywhere:
+    /// and their previous state is restored when it is dropped. This disables
+    /// the preemption too, without a preemption guard (see
+    /// [`crate::scheduler::preempt`]). This is what makes a spinlock safe to
+    /// use anywhere:
     /// - an interrupt handler cannot try to take a lock already held by the
     ///   code it interrupted on the same CPU, which would deadlock;
     /// - a thread cannot be preempted by the timer while it holds a lock: the
@@ -113,10 +115,10 @@ impl<T: ?Sized> Spinlock<T> {
     ///
     /// TODO: Disabling the interrupts for every lock increases the interrupt
     /// latency, and costs a few cycles even for the locks that are never used
-    /// by an interrupt handler nor by the scheduler. Once the kernel has a
-    /// per-CPU preemption counter (incremented while a lock is held, so that
-    /// the scheduler never preempts a thread holding a lock), only the locks
-    /// shared with interrupt handlers will need to disable the interrupts.
+    /// by an interrupt handler nor by the scheduler. Only the locks shared
+    /// with interrupt handlers need to disable the interrupts: the others only
+    /// need to disable the preemption, with a variant of the lock that takes
+    /// a [`PreemptGuard`](crate::scheduler::preempt::PreemptGuard) instead.
     pub fn lock(&self) -> SpinlockGuard<'_, T> {
         loop {
             if let Some(guard) = self.try_lock() {

@@ -557,6 +557,7 @@ mod tests {
     use crate::{
         arch::{irq, smp},
         library::lock::spin::Spinlock,
+        scheduler::preempt,
         test::{ktest, wait},
         time::{self, duration::Duration, instant::Instant},
     };
@@ -970,9 +971,10 @@ mod tests {
     fn timer_callback_runs_on_the_registering_cpu() {
         for _ in 0..8 {
             let ran_on = Arc::new(AtomicUsize::new(usize::MAX));
-            // Interrupts are disabled to prevent the thread from migrating to
-            // another processor between the identification and the registration.
-            let registered_on = irq::without(|| {
+            // The preemption is disabled to prevent the thread from migrating
+            // to another processor between the identification and the
+            // registration.
+            let registered_on = preempt::without(|| {
                 let ran_on = Arc::clone(&ran_on);
                 time::timer::schedule_in(Duration::from_millis(3), move |_| {
                     ran_on.store(usize::from(smp::cpu_identifier()), Ordering::SeqCst);

@@ -26,8 +26,9 @@ area.
 
 - The area starts with a header that belongs to the architecture
   (`PerCpuArchData` on x86_64): the base of the area at offset 0, read by
-  `local()` to find the area, and the stack pointers used by the assembly code
-  at offsets 0x08 and 0x10. It is reserved by a static of its own, placed first
+  `local()` to find the area, the stack pointers used by the assembly code
+  at offsets 0x08 and 0x10, and the counter of the preemption guards at offset
+  0x18 (see [preemption](preemption.md)). It is reserved by a static of its own, placed first
   by the linker, so the space reserved always matches the structure. Its
   layout is `repr(C)` and its offsets are checked at compile time.
 - The section is aligned like its most aligned variable, as computed by the

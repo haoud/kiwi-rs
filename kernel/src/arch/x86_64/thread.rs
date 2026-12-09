@@ -302,6 +302,11 @@ pub fn exit() -> ! {
     // The thread leaves its context for good: a guard still alive would never
     // be dropped, and the next thread of the CPU would inherit its nesting.
     debug_assert_eq!(irq::guards(), 0);
+    debug_assert_eq!(
+        scheduler::preempt::count(),
+        0,
+        "A thread exits with a preemption guard alive"
+    );
 
     // SAFETY: This function never returns, as it will switch to another thread
     // and should not cause any undefined behavior or memory safety issues.

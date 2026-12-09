@@ -13,6 +13,7 @@ use crate::{
 
 pub mod load;
 pub mod policy;
+pub mod preempt;
 pub mod task;
 
 /// A trait that defines the behavior of a scheduler policy. A scheduler policy
@@ -295,9 +296,15 @@ pub fn need_reschedule() -> bool {
 /// This function panics if interrupts are not enabled, which indicates that
 /// the scheduler cannot safely perform a context switch at this time because
 /// the caller is in a critical section or has disabled interrupts for some
-/// other reason that can make a context switch unsafe.
+/// other reason that can make a context switch unsafe. It also panics if a
+/// preemption guard is alive: the interrupt would then resume the thread
+/// instead of returning to the scheduler (see [`preempt::enabled`], which
+/// checks both).
 pub fn schedule() {
-    assert!(arch::irq::enabled());
+    assert!(
+        preempt::enabled(),
+        "Rescheduling with the interrupts or the preemption disabled"
+    );
     set_need_reschedule(true);
     arch::irq::wait();
 }

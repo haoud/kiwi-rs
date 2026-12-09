@@ -23,7 +23,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use kernel::{
     arch::irq,
-    scheduler,
+    scheduler::{self, preempt},
     test::{ktest, wait},
     time::duration::Duration,
 };
@@ -104,6 +104,17 @@ fn page_fault_with_interrupts_disabled_panics() {
         let address = UNMAPPED as *const u64;
         // SAFETY: The read raises a page fault, which is what is tested.
         let _ = unsafe { address.read_volatile() };
+    });
+}
+
+/// The trap would resume a thread with the preemption disabled at the faulting
+/// instruction, forever: the kernel panics instead of killing it.
+#[ktest(should_panic(expected = "Invalid opcode (#UD)"))]
+fn fault_with_preemption_disabled_panics() {
+    assert!(irq::enabled());
+    preempt::without(|| {
+        // SAFETY: The instruction only raises an exception.
+        unsafe { core::arch::asm!("ud2") };
     });
 }
 
