@@ -26,8 +26,8 @@ again once the last one is dropped, whatever the order they are dropped in.
   variable reached through its address would allow.
 - The counter is per CPU rather than per thread, which is equivalent: a thread
   never leaves its CPU with a guard alive. `arch::thread::execute` and
-  `arch::thread::exit` check it, and `scheduler::schedule` panics if the
-  preemption is disabled, since its `hlt` would return without rescheduling.
+  `arch::thread::exit` check it, and `arch::thread::yield_now` (used by
+  `scheduler::schedule`) panics if the preemption is disabled.
 
 ## Disabled interrupts disable the preemption
 
@@ -70,15 +70,31 @@ be able to check that it is never taken by an interrupt handler.
 `trap_handler` turns `TrapExit::Scheduler` into `TrapExit::Resume` while the
 counter is not zero: the interrupt is handled, then the thread resumes. The
 scheduler is not entered at all, so the futures of the executor and the
-accounting of the time slice wait too. When the last guard is dropped, the
-thread is rescheduled at its next trap, at most one tick later: a request to
-reschedule (`scheduler::set_need_reschedule`) stays pending until then.
+accounting of the time slice wait too.
 
 A fault only returns `TrapExit::Scheduler` to kill the faulting thread. A thread
 with a preemption guard alive is never killed (see [exceptions](exceptions.md)):
 the trap would resume it at the faulting instruction, and its CPU would stay
 unpreemptible for good. The kernel panics instead.
 
-TODO: Reschedule the thread as soon as the last guard is dropped, if a request
-is pending (with a software interrupt, for example), instead of waiting for the
-next trap.
+## Yielding
+
+A thread returns to the scheduler without waiting for an interrupt with
+`arch::thread::yield_now`, which raises a software interrupt on a vector of its
+own (`int 0xE0` on x86_64). It takes the same path as the timer interrupt, so
+the context of the thread is saved and restored the same way. The policy then
+decides whether the thread continues; `scheduler::schedule` also asks for a
+reschedule first, so that another thread runs.
+
+## Dropping the last guard
+
+When `trap_handler` resumes a thread because of a guard, it remembers that a
+trap was deferred. When the last guard is dropped, the thread yields if a trap
+was deferred, or if a request to reschedule is pending
+(`scheduler::set_need_reschedule`).
+
+It only yields from a thread, with the interrupts enabled. A guard dropped in a
+trap handler does nothing: a trap nested in another one cannot return to the
+scheduler, but the first one does once it is done. With the interrupts
+disabled, the thread returns to the scheduler at its next trap, at most one
+tick later.
