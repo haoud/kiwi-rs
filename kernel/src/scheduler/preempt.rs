@@ -120,10 +120,19 @@ where
 
 #[cfg(test)]
 mod tests {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
     use static_assertions::assert_not_impl_any;
 
     use super::{PreemptGuard, count, enabled, without};
-    use crate::{arch::irq, library::lock::spin::Spinlock, test::ktest};
+    use crate::{
+        arch::{irq, smp},
+        library::lock::spin::Spinlock,
+        scheduler,
+        test::{ktest, wait},
+        time::{duration::Duration, instant::Instant},
+    };
 
     // Dropping a guard changes the counter of the CPU that runs it: it cannot
     // move to another CPU.
@@ -202,5 +211,35 @@ mod tests {
         assert_eq!(count(), 0, "A spinlock took a preemption guard");
         drop(guard);
         assert!(enabled());
+    }
+
+    /// The other CPUs are parked while the test runs (it is not declared with
+    /// `smp`): the spawned thread can only run on the CPU of the test.
+    #[ktest]
+    fn a_thread_is_not_preempted_while_a_guard_is_alive() {
+        enable_irq();
+        let ran = Arc::new(AtomicBool::new(false));
+        let guard = PreemptGuard::new();
+        let cpu = smp::cpu_identifier();
+        {
+            let ran = Arc::clone(&ran);
+            scheduler::spawn(move || ran.store(true, Ordering::SeqCst));
+        }
+
+        // The clock advances with the timer interrupts: they are handled while
+        // the guard is alive, but the thread keeps the CPU.
+        let start = Instant::now();
+        wait::for_duration(Duration::from_millis(100));
+        assert!(Instant::now().duration_since(start) >= Duration::from_millis(100));
+        assert!(irq::enabled());
+        assert!(!ran.load(Ordering::SeqCst), "The thread was preempted");
+        assert_eq!(
+            smp::cpu_identifier(),
+            cpu,
+            "The thread moved to another CPU"
+        );
+
+        drop(guard);
+        assert!(wait::until(Duration::from_secs(5), || ran.load(Ordering::SeqCst)));
     }
 }
