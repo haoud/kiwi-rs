@@ -270,8 +270,9 @@ pub fn change_current_task_state(state: TaskState) {
 
 /// Sets the flag indicating that the current task needs to be rescheduled.
 /// This does not immediately cause a context switch, but rather sets a flag
-/// that will be checked by the scheduler at the next opportunity, when the
-/// current task traps.
+/// that will be checked by the scheduler at the next opportunity: when the
+/// current task traps, or returns to the scheduler on its own, as it does
+/// when it drops its last preemption guard (see [`preempt`]).
 pub fn set_need_reschedule(reschedule: bool) {
     NEED_RESCHEDULE.local().set(reschedule);
 }
@@ -382,6 +383,7 @@ fn run_thread(thread: &Arc<Task>) {
                 return true;
             }
             arch::thread::execute(thread.thread());
+            preempt::clear_pending();
             slice.update(Instant::now());
             false
         });
