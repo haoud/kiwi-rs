@@ -471,16 +471,13 @@ fn is_killable_thread(frame: &InterruptFrame, thread: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Exception;
-    use crate::{
-        arch::{irq, x86_64::percpu},
-        test::ktest,
-    };
+    use crate::{arch::x86_64::percpu, scheduler::preempt, test::ktest};
 
     #[ktest]
     fn a_trap_that_resumes_a_thread_restores_its_scheduler_stack() {
-        // The tests run in a thread. The interrupts are disabled so that it
+        // The tests run in a thread. The preemption is disabled so that it
         // does not move to another CPU, whose scheduler has another stack.
-        irq::without(|| {
+        preempt::without(|| {
             let kstack = percpu::kstack();
             assert_ne!(kstack, 0);
             // SAFETY: A breakpoint only raises an exception, after which the

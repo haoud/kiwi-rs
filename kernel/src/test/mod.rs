@@ -551,7 +551,7 @@ mod tests {
         use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
         use crate::{
-            arch::{irq, smp},
+            arch::smp,
             scheduler,
             test::wait,
             time::{duration::Duration, instant::Instant},
@@ -566,7 +566,7 @@ mod tests {
             let (seen, done) = (Arc::clone(&seen), Arc::clone(&done));
             scheduler::spawn(move || {
                 wait::for_duration(Duration::from_millis(20));
-                seen.fetch_or(1 << irq::without(smp::cpu_identifier), Ordering::SeqCst);
+                seen.fetch_or(1 << smp::cpu_identifier(), Ordering::SeqCst);
                 done.fetch_add(1, Ordering::SeqCst);
             });
         }
