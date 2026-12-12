@@ -4,3 +4,4 @@ pub mod lock;
 pub mod report;
 pub mod stack;
 pub mod stats;
+pub mod wait;

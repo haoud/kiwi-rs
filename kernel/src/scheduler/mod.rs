@@ -316,6 +316,83 @@ pub fn schedule() {
     arch::thread::yield_now();
 }
 
+/// Marks the current task as [`TaskState::Blocking`], and returns it so that
+/// it can be woken up with [`wake`]. The thread keeps running until it calls
+/// [`block_current`]. This is the low-level part of blocking: use a
+/// [`WaitQueue`](crate::library::wait::WaitQueue) to block a thread.
+///
+/// The caller must make the returned task reachable by whoever wakes it up
+/// before that thread can look for it: once blocked, a thread that nobody can
+/// wake up never runs again.
+///
+/// # Panics
+/// This function panics if there is no current task.
+pub(crate) fn prepare_to_block() -> Arc<Task> {
+    let task = Arc::clone(
+        CURRENT_TASK
+            .local()
+            .lock()
+            .as_ref()
+            .expect("No current task to block"),
+    );
+    task.state().lock().block();
+    task
+}
+
+/// Gives up the CPU until the current task, returned by [`prepare_to_block`],
+/// is woken up. Returns immediately if it has already been.
+///
+/// Like [`schedule`], this returns to the scheduler immediately.
+///
+/// # Panics
+/// This function panics if the interrupts or the preemption are disabled, since
+/// the thread could never leave its CPU. It also panics if it has to block and
+/// is not called from a thread.
+pub(crate) fn block_current(task: &Task) {
+    assert!(
+        preempt::enabled(),
+        "Blocking with the interrupts or the preemption disabled"
+    );
+    loop {
+        // The interrupts are disabled so that the request is made to the CPU
+        // that runs the thread: it cannot move in between.
+        let blocking = arch::irq::without(|| {
+            let blocking = *task.state().lock() == TaskState::Blocking;
+            if blocking {
+                set_need_reschedule(true);
+            }
+            blocking
+        });
+
+        // Once the thread has left the CPU, it only runs again after being
+        // woken up, so it is not blocking anymore.
+        if !blocking {
+            break;
+        }
+        // A timer interrupt may serve the request before the thread yields: it
+        // is then already woken up, and yields once for nothing.
+        arch::thread::yield_now();
+    }
+}
+
+/// Wakes up a task that is blocking or blocked, and does nothing otherwise.
+///
+/// This must not be called from an interrupt handler, since giving a task back
+/// to the policy may allocate memory.
+///
+/// # Panics
+/// This function panics if there is no scheduler policy set.
+pub(crate) fn wake(task: &Arc<Task>) {
+    let mut state = task.state().lock();
+    if state.wake() {
+        POLICY
+            .lock()
+            .as_mut()
+            .expect("No scheduler policy set")
+            .task_runnable(Arc::clone(task));
+    }
+}
+
 /// Returns the next runnable task from the scheduler policy. If there are no
 /// runnable tasks, this function will block until one becomes available. The
 /// returned task will have its state changed to `Running` before being
@@ -332,12 +409,14 @@ pub fn schedule() {
 /// that the scheduler has not been properly initialized or configured.
 pub fn get_runnable_task() -> Arc<Task> {
     loop {
-        if let Some(thread) = POLICY
+        // The policy is unlocked before the state of the task is locked:
+        // `wake` takes these two locks in the other order.
+        let next = POLICY
             .lock()
             .as_mut()
             .expect("No scheduler policy set")
-            .next_task()
-        {
+            .next_task();
+        if let Some(thread) = next {
             thread.state().lock().running();
             break thread;
         }
@@ -448,24 +527,31 @@ pub fn run() -> ! {
         // Change the state of the task to indicate that it is no longer
         // running and is now suspended and inform the scheduler policy
         // of the new state of the task.
+        //
+        // The state stays locked until the policy knows about it. Otherwise,
+        // another CPU could wake up a blocked task in between, and the policy
+        // would be told that it is blocked after being told that it is
+        // runnable: the task would never run again.
         let state = {
-            let mut state = next.state().lock();
-            state.suspend()
+            let mut guard = next.state().lock();
+            let state = guard.suspend();
+            if state.is_runnable() {
+                POLICY
+                    .lock()
+                    .as_mut()
+                    .expect("No scheduler policy set")
+                    .task_runnable(Arc::clone(&next));
+            } else if state.is_blocked() {
+                POLICY
+                    .lock()
+                    .as_mut()
+                    .expect("No scheduler policy set")
+                    .task_blocked(Arc::clone(&next));
+            }
+            state
         };
 
-        if state.is_runnable() {
-            POLICY
-                .lock()
-                .as_mut()
-                .expect("No scheduler policy set")
-                .task_runnable(next);
-        } else if state.is_blocked() {
-            POLICY
-                .lock()
-                .as_mut()
-                .expect("No scheduler policy set")
-                .task_blocked(next);
-        } else if state.is_terminated() {
+        if state.is_terminated() {
             POLICY
                 .lock()
                 .as_mut()
