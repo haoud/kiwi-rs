@@ -78,12 +78,7 @@ mod tests {
     };
 
     use super::{YieldFuture, executor::LocalExecutor, task::Identifier};
-    use crate::{
-        library::lock::spin::Spinlock,
-        scheduler,
-        test::{ktest, wait},
-        time::duration::Duration,
-    };
+    use crate::{library::lock::spin::Spinlock, scheduler, test::ktest};
 
     /// A future that records how many times it was polled, stores its waker,
     /// and completes once `complete` is set.
@@ -266,15 +261,7 @@ mod tests {
         let probe = spawn_probe(&executor);
         run(&executor);
         let waker = probe.waker.lock().clone().unwrap();
-        let woken = Arc::new(AtomicBool::new(false));
-        {
-            let woken = Arc::clone(&woken);
-            scheduler::spawn(move || {
-                waker.wake();
-                woken.store(true, Ordering::SeqCst);
-            });
-        }
-        assert!(wait::until(Duration::from_secs(5), || woken.load(Ordering::SeqCst)));
+        assert_eq!(scheduler::spawn(move || waker.wake()).join(), Ok(()));
         assert!(executor.has_ready_tasks());
         run(&executor);
         assert_eq!(probe.polls(), 2);

@@ -178,16 +178,6 @@ mod tests {
         unsafe { irq::enable() };
     }
 
-    /// Spawns a thread, and returns the flag it sets once it runs.
-    fn spawn_witness() -> Arc<AtomicBool> {
-        let ran = Arc::new(AtomicBool::new(false));
-        scheduler::spawn({
-            let ran = Arc::clone(&ran);
-            move || ran.store(true, Ordering::SeqCst)
-        });
-        ran
-    }
-
     #[ktest]
     fn guards_are_counted() {
         enable_irq();
@@ -265,13 +255,13 @@ mod tests {
         // cannot make the test pass on its own.
         for _ in 0..10 {
             let guard = PreemptGuard::new();
-            let ran = spawn_witness();
+            let other = scheduler::spawn(|| ());
             scheduler::set_need_reschedule(true);
             // A timer interrupt may have been deferred already: forget it, so
             // that only the request is left.
             clear_pending();
             drop(guard);
-            assert!(ran.load(Ordering::SeqCst), "The request was not served");
+            assert!(other.is_finished(), "The request was not served");
         }
     }
 
@@ -280,26 +270,26 @@ mod tests {
         enable_irq();
         let outer = PreemptGuard::new();
         let inner = PreemptGuard::new();
-        let ran = spawn_witness();
+        let other = scheduler::spawn(|| ());
         scheduler::set_need_reschedule(true);
         drop(inner);
-        assert!(!ran.load(Ordering::SeqCst), "The thread gave up its CPU");
+        assert!(!other.is_finished(), "The thread gave up its CPU");
         drop(outer);
-        assert!(ran.load(Ordering::SeqCst));
+        assert!(other.is_finished());
     }
 
     #[ktest]
     fn dropping_a_guard_with_interrupts_disabled_does_not_yield() {
         enable_irq();
         let guard = PreemptGuard::new();
-        let ran = spawn_witness();
+        let other = scheduler::spawn(|| ());
         irq::without(|| {
             scheduler::set_need_reschedule(true);
             drop(guard);
-            assert!(!ran.load(Ordering::SeqCst), "The thread gave up its CPU");
+            assert!(!other.is_finished(), "The thread gave up its CPU");
         });
         // The request is served by the next trap.
-        assert!(wait::until(Duration::from_secs(5), || ran.load(Ordering::SeqCst)));
+        assert!(wait::until(Duration::from_secs(5), || other.is_finished()));
     }
 
     #[ktest]
@@ -329,19 +319,15 @@ mod tests {
         // Several attempts, so that a timer interrupt right after the drop
         // cannot make the test pass on its own.
         for _ in 0..10 {
-            let ran = Arc::new(AtomicBool::new(false));
             let guard = PreemptGuard::new();
-            {
-                let ran = Arc::clone(&ran);
-                scheduler::spawn(move || ran.store(true, Ordering::SeqCst));
-            }
+            let other = scheduler::spawn(|| ());
             // Longer than the time slice of this thread.
             wait::for_duration(RoundRobin::QUANTUM + Duration::from_millis(10));
-            assert!(!ran.load(Ordering::SeqCst), "The thread was preempted");
+            assert!(!other.is_finished(), "The thread was preempted");
 
             drop(guard);
             assert!(
-                ran.load(Ordering::SeqCst),
+                other.is_finished(),
                 "The thread kept the CPU after its last guard was dropped"
             );
         }
@@ -352,13 +338,9 @@ mod tests {
     #[ktest]
     fn a_thread_is_not_preempted_while_a_guard_is_alive() {
         enable_irq();
-        let ran = Arc::new(AtomicBool::new(false));
         let guard = PreemptGuard::new();
         let cpu = smp::cpu_identifier();
-        {
-            let ran = Arc::clone(&ran);
-            scheduler::spawn(move || ran.store(true, Ordering::SeqCst));
-        }
+        let other = scheduler::spawn(|| ());
 
         // The clock advances with the timer interrupts: they are handled while
         // the guard is alive, but the thread keeps the CPU.
@@ -366,7 +348,7 @@ mod tests {
         wait::for_duration(Duration::from_millis(100));
         assert!(Instant::now().duration_since(start) >= Duration::from_millis(100));
         assert!(irq::enabled());
-        assert!(!ran.load(Ordering::SeqCst), "The thread was preempted");
+        assert!(!other.is_finished(), "The thread was preempted");
         assert_eq!(
             smp::cpu_identifier(),
             cpu,
@@ -374,6 +356,6 @@ mod tests {
         );
 
         drop(guard);
-        assert!(wait::until(Duration::from_secs(5), || ran.load(Ordering::SeqCst)));
+        assert_eq!(other.join(), Ok(()));
     }
 }
