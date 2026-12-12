@@ -16,46 +16,23 @@
 // The tests panic when they fail: there is nothing to document.
 #![allow(clippy::missing_panics_doc)]
 
-extern crate alloc;
-
-use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use kernel::{
     arch::irq,
-    scheduler::{self, preempt},
-    test::{ktest, wait},
-    time::duration::Duration,
+    scheduler::{self, JoinError, preempt},
+    test::ktest,
 };
 
 kernel::test_harness!();
-
-const TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A canonical kernel address beyond the direct mapping of the physical
 /// memory and below the kernel image, which is not mapped.
 const UNMAPPED: usize = 0xFFFF_C000_0000_0000;
 
 /// Spawns a thread that runs `fault` and checks that the thread is killed:
-/// it disappears from the scheduler, the code after the fault never runs, and
-/// the kernel (this test) continues.
+/// the code after the fault never runs (the thread would return otherwise),
+/// and the kernel (this test) continues.
 fn assert_thread_is_killed(fault: fn()) {
-    let tasks = scheduler::task_count();
-    let started = Arc::new(AtomicBool::new(false));
-    let resumed = Arc::new(AtomicBool::new(false));
-    {
-        let started = Arc::clone(&started);
-        let resumed = Arc::clone(&resumed);
-        scheduler::spawn(move || {
-            started.store(true, Ordering::SeqCst);
-            fault();
-            resumed.store(true, Ordering::SeqCst);
-        });
-    }
-
-    assert!(wait::until(TIMEOUT, || started.load(Ordering::SeqCst)
-        && scheduler::task_count() == tasks));
-    assert!(!resumed.load(Ordering::SeqCst));
+    assert_eq!(scheduler::spawn(fault).join(), Err(JoinError::Killed));
 }
 
 #[ktest]
@@ -82,12 +59,7 @@ fn threads_keep_running_after_a_thread_is_killed() {
         unsafe { core::arch::asm!("ud2") };
     });
 
-    let done = Arc::new(AtomicBool::new(false));
-    {
-        let done = Arc::clone(&done);
-        scheduler::spawn(move || done.store(true, Ordering::SeqCst));
-    }
-    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst)));
+    assert_eq!(scheduler::spawn(|| 42).join(), Ok(42));
 }
 
 #[ktest(should_panic(expected = "Invalid opcode (#UD)"))]

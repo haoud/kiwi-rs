@@ -75,7 +75,7 @@ fn elements_sent_by_a_thread_are_received_in_order() {
 
     // The sender never waits: it retries until the receiver makes room, like
     // an interrupt handler would drop the element instead.
-    scheduler::spawn(|| {
+    let sender = scheduler::spawn(|| {
         let mut next = 0;
         while next < COUNT {
             if CHANNEL.try_send(next).is_ok() {
@@ -87,6 +87,7 @@ fn elements_sent_by_a_thread_are_received_in_order() {
     });
 
     progress.wait();
+    assert_eq!(sender.join(), Ok(()));
     assert!(CHANNEL.is_empty());
 }
 
@@ -109,7 +110,7 @@ fn slices_are_received_in_order() {
     });
 
     let tx = Arc::clone(&channel);
-    scheduler::spawn(move || {
+    let sender = scheduler::spawn(move || {
         let mut next = 0;
         while next < COUNT {
             let batch: [u64; 5] = core::array::from_fn(|i| next + i as u64);
@@ -119,5 +120,6 @@ fn slices_are_received_in_order() {
     });
 
     progress.wait();
+    assert_eq!(sender.join(), Ok(()));
     assert!(channel.is_empty());
 }

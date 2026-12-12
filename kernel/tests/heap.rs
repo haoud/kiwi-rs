@@ -33,13 +33,11 @@ use kernel::{
     library::lock::spin::Spinlock,
     mm::{heap, page},
     scheduler,
-    test::{ktest, wait},
+    test::{ktest, thread, wait},
     time::{duration::Duration, timer},
 };
 
 kernel::test_harness!();
-
-const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A block allocated directly with the allocation API, freed when dropped.
 struct Block {
@@ -101,24 +99,6 @@ fn random(seed: &mut u64) -> usize {
     *seed ^= *seed >> 7;
     *seed ^= *seed << 17;
     usize::try_from(*seed >> 1).unwrap()
-}
-
-/// Runs `f` on a thread per CPU, and waits for all of them.
-fn on_all_cpus(f: impl Fn(usize) + Send + Sync + 'static) {
-    let f = Arc::new(f);
-    let done = Arc::new(AtomicUsize::new(0));
-    let threads = smp::cpu_count();
-    for thread in 0..threads {
-        let (f, done) = (Arc::clone(&f), Arc::clone(&done));
-        scheduler::spawn(move || {
-            f(thread);
-            done.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    assert!(
-        wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == threads),
-        "The threads did not finish in time"
-    );
 }
 
 #[ktest]
@@ -264,16 +244,12 @@ fn memory_freed_on_another_cpu_is_reused() {
     // goes from one to the other.
     const SIZE: usize = 1024;
     let queue: Arc<Spinlock<Vec<Block>>> = Arc::new(Spinlock::new(Vec::with_capacity(512)));
-    let finished = Arc::new(AtomicBool::new(false));
-    let consumed = Arc::new(AtomicUsize::new(0));
     let count = 2 * physical_memory() / SIZE;
-    {
-        let (queue, finished) = (Arc::clone(&queue), Arc::clone(&finished));
-        scheduler::spawn(move || {
-            let mut sent = 0;
-            while sent < count {
-                let block = Block::new(SIZE, 8);
-                let mut pending = Some(block);
+    let producer = scheduler::spawn({
+        let queue = Arc::clone(&queue);
+        move || {
+            for _ in 0..count {
+                let mut pending = Some(Block::new(SIZE, 8));
                 while let Some(block) = pending.take() {
                     let mut queue = queue.lock();
                     if queue.len() < 512 {
@@ -282,34 +258,20 @@ fn memory_freed_on_another_cpu_is_reused() {
                         pending = Some(block);
                     }
                 }
-                sent += 1;
             }
-            finished.store(true, Ordering::SeqCst);
-        });
-    }
-    {
-        let (queue, consumed) = (Arc::clone(&queue), Arc::clone(&consumed));
-        scheduler::spawn(move || {
-            while consumed.load(Ordering::SeqCst) < count {
-                let block = queue.lock().pop();
-                if block.is_some() {
-                    consumed.fetch_add(1, Ordering::SeqCst);
-                }
+        }
+    });
+    let consumer = scheduler::spawn(move || {
+        let mut consumed = 0;
+        while consumed < count {
+            let block = queue.lock().pop();
+            if block.is_some() {
+                consumed += 1;
             }
-        });
-    }
-    assert!(
-        wait::until(Duration::from_secs(40), || consumed.load(Ordering::SeqCst)
-            == count),
-        "{} blocks out of {count} went through",
-        consumed.load(Ordering::SeqCst)
-    );
-    // The consumer may take the last block before the producer records that
-    // it finished: wait for the producer instead of reading the flag once.
-    assert!(
-        wait::until(Duration::from_secs(1), || finished.load(Ordering::SeqCst)),
-        "The producer did not finish after sending all its blocks"
-    );
+        }
+    });
+    assert_eq!(producer.join(), Ok(()));
+    assert_eq!(consumer.join(), Ok(()));
 }
 
 #[ktest]
@@ -343,32 +305,27 @@ fn statistics_stay_plausible_while_the_cpus_allocate() {
     // The statistics are a snapshot, but a snapshot is never larger than the
     // physical memory.
     static STOP: AtomicBool = AtomicBool::new(false);
-    static RUNNING: AtomicUsize = AtomicUsize::new(0);
     static SHARED: Spinlock<Vec<Block>> = Spinlock::new(Vec::new());
     SHARED.lock().reserve(256);
     let threads = smp::cpu_count().max(2) - 1;
-    for thread in 0..threads {
-        RUNNING.fetch_add(1, Ordering::SeqCst);
-        scheduler::spawn(move || {
-            let mut seed = 0x1234_5678 + thread as u64;
-            while !STOP.load(Ordering::SeqCst) {
-                // Free objects allocated by the other CPUs.
-                let block = Block::new(1 + random(&mut seed) % 2048, 8);
-                let old = {
-                    let mut shared = SHARED.lock();
-                    let old = if shared.len() >= 128 {
-                        shared.pop()
-                    } else {
-                        None
-                    };
-                    shared.push(block);
-                    old
+    let allocators = thread::spawn_many(threads, |thread| {
+        let mut seed = 0x1234_5678 + thread as u64;
+        while !STOP.load(Ordering::SeqCst) {
+            // Free objects allocated by the other CPUs.
+            let block = Block::new(1 + random(&mut seed) % 2048, 8);
+            let old = {
+                let mut shared = SHARED.lock();
+                let old = if shared.len() >= 128 {
+                    shared.pop()
+                } else {
+                    None
                 };
-                drop(old);
-            }
-            RUNNING.fetch_sub(1, Ordering::SeqCst);
-        });
-    }
+                shared.push(block);
+                old
+            };
+            drop(old);
+        }
+    });
     let limit = physical_memory();
     let mut worst = 0;
     wait::until(Duration::from_secs(3), || {
@@ -376,7 +333,7 @@ fn statistics_stay_plausible_while_the_cpus_allocate() {
         false
     });
     STOP.store(true, Ordering::SeqCst);
-    assert!(wait::until(TIMEOUT, || RUNNING.load(Ordering::SeqCst) == 0));
+    allocators.join();
     SHARED.lock().clear();
     assert!(
         worst <= limit,
@@ -386,7 +343,7 @@ fn statistics_stay_plausible_while_the_cpus_allocate() {
 
 #[ktest(smp)]
 fn concurrent_allocations_are_exclusive() {
-    on_all_cpus(|thread| {
+    thread::spawn_many(smp::cpu_count(), |thread| {
         let mut seed = 0xABCD_EF01 + ((thread as u64) << 32);
         let mut blocks: Vec<(usize, Block)> = Vec::new();
         for step in 0..4000 {
@@ -406,7 +363,8 @@ fn concurrent_allocations_are_exclusive() {
         for (id, block) in &blocks {
             block.check(*id, block.layout.size());
         }
-    });
+    })
+    .join();
 }
 
 #[ktest(smp)]
@@ -433,7 +391,7 @@ fn interrupt_handlers_can_allocate() {
         .ignore();
     }
     // Meanwhile, allocate in threads on every CPU, interrupted by the timer.
-    on_all_cpus(|thread| {
+    thread::spawn_many(smp::cpu_count(), |thread| {
         let mut seed = 99 + thread as u64;
         while CALLS.load(Ordering::SeqCst) < 200 {
             let mut blocks: Vec<Block> = (0..40)
@@ -446,7 +404,8 @@ fn interrupt_handlers_can_allocate() {
                 block.check(i, block.layout.size());
             }
         }
-    });
+    })
+    .join();
     KEPT.lock().clear();
 }
 
@@ -467,20 +426,8 @@ fn allocating_keeps_the_interrupt_state() {
 fn terminated_threads_give_back_their_memory() {
     let spawn = |count: usize| {
         let tasks = scheduler::task_count();
-        let done = Arc::new(AtomicUsize::new(0));
-        for _ in 0..count {
-            let done = Arc::clone(&done);
-            scheduler::spawn(move || {
-                done.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == count));
-        // The terminated threads are removed by the scheduler shortly after.
-        assert!(
-            wait::until(TIMEOUT, || scheduler::task_count() <= tasks),
-            "{} tasks remain, {tasks} before spawning {count} threads",
-            scheduler::task_count()
-        );
+        thread::spawn_many(count, |_| ()).join();
+        assert_eq!(scheduler::task_count(), tasks);
     };
     spawn(50);
     let before = heap::statistics().used;
