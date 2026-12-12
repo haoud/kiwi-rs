@@ -1,6 +1,7 @@
+use alloc::sync::Arc;
 use core::sync::atomic::AtomicUsize;
 
-use crate::{arch, library::lock::spin::Spinlock};
+use crate::{arch, library::lock::spin::Spinlock, scheduler::join::Completion};
 
 /// A type alias for a function that represents the entry point of a kernel
 /// thread. The function takes no arguments and does not return, as it is
@@ -44,6 +45,9 @@ pub struct Task {
     /// A unique identifier for the task, used for tracking and managing
     /// tasks within the scheduler.
     id: TaskIdentifier,
+
+    /// Signaled once the task is terminated, for the threads that join it.
+    completion: Arc<Completion>,
 }
 
 impl Task {
@@ -54,6 +58,7 @@ impl Task {
             thread: Spinlock::new(thread),
             state: Spinlock::new(TaskState::Created),
             id: TaskIdentifier::generate(),
+            completion: Arc::new(Completion::new()),
         }
     }
 
@@ -75,6 +80,11 @@ impl Task {
     #[must_use]
     pub fn id(&self) -> &TaskIdentifier {
         &self.id
+    }
+
+    /// Returns the completion of this task, shared with its join handle.
+    pub(crate) fn completion(&self) -> &Arc<Completion> {
+        &self.completion
     }
 }
 
