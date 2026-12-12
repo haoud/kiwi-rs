@@ -98,6 +98,9 @@ static UNEXPECTED: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
 /// Dispatches the interrupt `vector`, which is not an exception:
 ///
 /// - The timer is called directly, like the system interrupts of Linux.
+/// - The yield of a thread ([`Vector::YIELD`]) only returns to the scheduler.
+///   It is a software interrupt: there is no end of interrupt to signal, and it
+///   is not counted in the statistics.
 /// - The spurious interrupts (local APIC and legacy PIC) are ignored, without
 ///   signaling the end of the interrupt.
 /// - The interrupts of the devices are given to the handler of their line
@@ -117,6 +120,10 @@ static UNEXPECTED: ReportLimit = ReportLimit::new(UNEXPECTED_LOG_LIMIT);
 /// which a handler must tolerate (it returns [`irq::IrqStatus::NotHandled`]).
 #[must_use]
 pub fn dispatch(vector: Vector, frame: &InterruptFrame) -> TrapExit {
+    if vector == Vector::YIELD {
+        return TrapExit::Scheduler;
+    }
+
     let number = vector.as_u8();
     let context = if vector == Vector::TIMER {
         let context = Context::new(None, frame);

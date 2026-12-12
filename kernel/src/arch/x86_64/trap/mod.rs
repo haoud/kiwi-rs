@@ -344,7 +344,8 @@ pub enum TrapExit {
 /// the trap interrupted a thread.
 ///
 /// A thread with a preemption guard alive (see [`crate::scheduler::preempt`])
-/// is always resumed: [`TrapExit::Scheduler`] becomes [`TrapExit::Resume`].
+/// is always resumed: [`TrapExit::Scheduler`] becomes [`TrapExit::Resume`],
+/// and the thread returns to the scheduler when it drops its last guard.
 /// A fault only returns [`TrapExit::Scheduler`] to kill the thread, which it
 /// never does with the preemption disabled (see [`is_killable_thread`]).
 ///
@@ -366,6 +367,12 @@ pub unsafe extern "C" fn trap_handler(
         x86_64::irq::dispatch(x86_64::irq::Vector::new(vector), frame)
     };
     if exit == TrapExit::Scheduler && preempt::count() != 0 {
+        // The thread returns to the scheduler once its last guard is dropped.
+        // A trap that interrupted the scheduler or a trap handler defers
+        // nothing.
+        if scheduler_stack != 0 {
+            preempt::set_pending();
+        }
         TrapExit::Resume
     } else {
         exit

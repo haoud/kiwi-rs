@@ -14,9 +14,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use kernel::{
     arch::{irq, smp},
+    config::TIMER_HZ,
     future, scheduler,
     test::{ktest, wait},
-    time::duration::Duration,
+    time::{duration::Duration, instant::Instant},
 };
 
 kernel::test_harness!();
@@ -204,7 +205,7 @@ fn yielding_threads_do_not_make_their_processor_idle() {
             yielded.fetch_add(1, Ordering::SeqCst);
         });
     }
-    // Each yield waits for the quantum of the busy thread of the processor.
+    // After each yield, a thread waits for the quantum of the busy threads.
     let completed = wait::until(Duration::from_secs(30), || {
         yielded.load(Ordering::SeqCst) == count
     });
@@ -215,6 +216,47 @@ fn yielding_threads_do_not_make_their_processor_idle() {
         0,
         "A running thread found its processor idle"
     );
+}
+
+#[ktest]
+fn schedule_does_not_wait_for_a_timer_tick() {
+    // A thread that waited for the next tick to be rescheduled would need at
+    // least one tick per call.
+    const YIELDS: u32 = 1000;
+    let tick = Duration::from_millis(1000 / u64::from(TIMER_HZ.as_hertz()));
+    let start = Instant::now();
+    for _ in 0..YIELDS {
+        scheduler::schedule();
+    }
+    let elapsed = Instant::now().duration_since(start);
+    assert!(irq::enabled());
+    assert!(
+        elapsed < tick * (YIELDS / 2),
+        "{YIELDS} calls to `schedule` took {elapsed:?}"
+    );
+}
+
+#[ktest(should_panic(expected = "Rescheduling with the interrupts or the preemption disabled"))]
+fn schedule_with_the_interrupts_disabled_panics() {
+    irq::without(scheduler::schedule);
+}
+
+#[ktest(should_panic(expected = "Rescheduling with the interrupts or the preemption disabled"))]
+fn schedule_with_the_preemption_disabled_panics() {
+    scheduler::preempt::without(scheduler::schedule);
+}
+
+#[ktest]
+fn schedule_runs_the_other_threads_first() {
+    // The other CPUs are parked, and the policy is round-robin: the spawned
+    // thread runs before this one gets the CPU back.
+    let ran = Arc::new(AtomicBool::new(false));
+    scheduler::spawn({
+        let ran = Arc::clone(&ran);
+        move || ran.store(true, Ordering::SeqCst)
+    });
+    scheduler::schedule();
+    assert!(ran.load(Ordering::SeqCst));
 }
 
 #[ktest]

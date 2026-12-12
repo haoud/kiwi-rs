@@ -134,7 +134,7 @@ called on each interrupt; `IrqStatus` already tells which one handled it.
 |---------------|------------------------------------------------------------------|
 | `0x00..=0x1F` | CPU exceptions                                                   |
 | `0x20..=0xDF` | Devices: allocated to the interrupt lines, from the lowest free one |
-| `0xE0..=0xEF` | System interrupts of the CPU, at fixed vectors: the timer (`0xEC`) |
+| `0xE0..=0xEF` | System interrupts of the CPU, at fixed vectors: the yield of a thread (`0xE0`), the timer (`0xEC`). `0xEF` is kept unused, for the tests |
 | `0xF0..=0xFE` | Legacy PIC, remapped there and masked: only its spurious interrupts |
 | `0xFF`        | Spurious interrupt of the local APIC, and of the IRQ 15 of the PIC |
 
@@ -153,17 +153,21 @@ vector of the devices is free when it has no line.
 Every interrupt goes through `trap_handler`:
 
 1. The vectors below `0x20` are exceptions (see [exceptions.md](exceptions.md)).
-2. The timer vector calls the handler of the timer directly.
-3. The spurious vectors (legacy PIC and local APIC) are ignored, without an
+2. The yield vector is a software interrupt, raised by a thread to give up its
+   CPU (`arch::thread::yield_now`, see [preemption](preemption.md)). It goes
+   straight to step 7: it does not come from the local APIC, so there is no end
+   of interrupt to signal.
+3. The timer vector calls the handler of the timer directly.
+4. The spurious vectors (legacy PIC and local APIC) are ignored, without an
    end of interrupt.
-4. For a vector of the devices, the line of the vector is looked up, and
+5. For a vector of the devices, the line of the vector is looked up, and
    `irq::handle` calls the handler of the line, by reference, while holding
    the lock of its descriptor. A vector without line, or a line without
    handler, is unexpected, and an interrupt that its handler does not claim
    (`NotHandled`) is unclaimed (see [Unclaimed interrupts](#unclaimed-interrupts)).
-5. The end of interrupt is signaled to the local APIC, unless the handler
+6. The end of interrupt is signaled to the local APIC, unless the handler
    already did it.
-6. The trap returns to the scheduler, which decides whether the interrupted
+7. The trap returns to the scheduler, which decides whether the interrupted
    thread continues. A trap nested in a handler (one that enables the
    interrupts, like the parking loop of the tests) resumes that handler
    instead.

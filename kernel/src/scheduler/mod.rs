@@ -270,8 +270,9 @@ pub fn change_current_task_state(state: TaskState) {
 
 /// Sets the flag indicating that the current task needs to be rescheduled.
 /// This does not immediately cause a context switch, but rather sets a flag
-/// that will be checked by the scheduler at the next opportunity, when the
-/// current task traps.
+/// that will be checked by the scheduler at the next opportunity: when the
+/// current task traps, or returns to the scheduler on its own, as it does
+/// when it drops its last preemption guard (see [`preempt`]).
 pub fn set_need_reschedule(reschedule: bool) {
     NEED_RESCHEDULE.local().set(reschedule);
 }
@@ -284,29 +285,27 @@ pub fn need_reschedule() -> bool {
 
 /// Schedules the next task to run.
 ///
-/// This function sets the `NEED_RESCHEDULE` flag to true and then waits for an
-/// interrupt to occur, which will trigger the rescheduling of the current
-/// task. The CPU is not idle while it waits: the thread gave up its turn, but
-/// it is still the one running, so the ticks are accounted as busy (see
-/// [`load`]). Only the scheduler, when it has nothing to run, is idle.
-/// TODO: Implement an immediate rescheduling mechanism that does not require
-/// waiting for an interrupt.
+/// This function sets the `NEED_RESCHEDULE` flag to true and then returns to
+/// the scheduler immediately (see [`arch::thread::yield_now`]), which puts the
+/// current task back into the runnable tasks of the policy. It returns once
+/// the task is selected to run again.
 ///
 /// # Panics
 /// This function panics if interrupts are not enabled, which indicates that
 /// the scheduler cannot safely perform a context switch at this time because
 /// the caller is in a critical section or has disabled interrupts for some
 /// other reason that can make a context switch unsafe. It also panics if a
-/// preemption guard is alive: the interrupt would then resume the thread
-/// instead of returning to the scheduler (see [`preempt::enabled`], which
-/// checks both).
+/// preemption guard is alive (see [`preempt::enabled`], which checks both),
+/// or if it is not called from a thread.
 pub fn schedule() {
     assert!(
         preempt::enabled(),
         "Rescheduling with the interrupts or the preemption disabled"
     );
+    // A timer interrupt may serve the request before the thread yields: it
+    // then yields once for nothing, which is harmless.
     set_need_reschedule(true);
-    arch::irq::wait();
+    arch::thread::yield_now();
 }
 
 /// Returns the next runnable task from the scheduler policy. If there are no
@@ -357,7 +356,8 @@ pub fn get_runnable_task() -> Arc<Task> {
 ///
 /// Since each CPU receives a periodic timer interrupt, the thread traps at
 /// least once per timer tick, so the policy can preempt it with the precision
-/// of a tick, on the CPU that is actually running it.
+/// of a tick, on the CPU that is actually running it. A thread can also trap
+/// on its own, to give up the CPU without waiting (see [`schedule`]).
 /// TODO: When a task with a higher priority becomes runnable, the policy can
 /// only preempt the running task at its next trap (at most one tick later).
 /// An IPI could be sent to the CPU to preempt the task immediately.
@@ -383,6 +383,7 @@ fn run_thread(thread: &Arc<Task>) {
                 return true;
             }
             arch::thread::execute(thread.thread());
+            preempt::clear_pending();
             slice.update(Instant::now());
             false
         });

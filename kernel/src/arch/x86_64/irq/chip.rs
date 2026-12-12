@@ -269,8 +269,7 @@ mod tests {
         // as the ones of the devices.
         let counter = Arc::new(AtomicUsize::new(0));
         let _registration = irq::request(UNUSED_LINE, "test", counting(&counter)).unwrap();
-        let system = Vector::new(Vector::SYSTEM.start);
-        local::send_ipi(IpiDestination::Current, IpiPriority::Fixed, system);
+        local::send_ipi(IpiDestination::Current, IpiPriority::Fixed, Vector::UNUSED);
         raise(UNUSED_LINE);
         assert!(wait::until(TIMEOUT, || counter.load(Ordering::SeqCst) == 1));
     }

@@ -6,7 +6,9 @@ use crate::{
         irq,
         x86_64::{
             cpu::{self, rflags},
-            gdt, percpu,
+            gdt,
+            irq::Vector,
+            percpu,
         },
     },
     library::{align::PageAligned, lock::spin::Spinlock, stack::Stack},
@@ -284,6 +286,35 @@ pub fn execute(thread: &Spinlock<Thread>) {
     // is null, it means that the thread has exited/failed and should not
     // be resumed again.
     thread.lock().context.cpu = NonNull::new(trap_frame_ptr);
+}
+
+/// Returns whether the CPU is running the code of a thread, as opposed to a
+/// trap handler or the scheduler.
+#[must_use]
+pub fn in_thread() -> bool {
+    // The stack pointer of the scheduler is only saved while a thread runs,
+    // and cleared by the trap handlers.
+    percpu::kstack() != 0
+}
+
+/// Saves the context of the current thread and returns to the scheduler, with
+/// a software interrupt. This function returns once the scheduler resumes the
+/// thread.
+///
+/// # Panics
+/// This function panics if it is not called from a thread, such as from a trap
+/// handler: the interrupt would not return to the scheduler.
+pub fn yield_now() {
+    assert!(in_thread(), "Yielding outside of a thread");
+
+    // SAFETY: The handler of this vector only returns to the scheduler, which
+    // resumes the thread with all its registers restored. The CPU pushes the
+    // interrupt frame on the stack, and other threads run before the
+    // instruction completes, so the block is declared as using the stack and
+    // accessing the memory.
+    unsafe {
+        core::arch::asm!("int {vector}", vector = const Vector::YIELD.as_u8());
+    }
 }
 
 /// Exits the current thread and switches to another thread.

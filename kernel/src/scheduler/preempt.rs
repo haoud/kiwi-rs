@@ -8,9 +8,12 @@
 //!
 //! The scheduler is not entered at all while the counter is not zero, so the
 //! work it does after each trap (the futures of the executor, the accounting
-//! of the time slice) waits too. When the last guard is dropped, the thread is
-//! rescheduled at its next trap, at most one tick later: a request to
-//! reschedule stays pending until then.
+//! of the time slice) waits too. The CPU remembers that a trap was deferred,
+//! and when the last guard is dropped, the thread returns to the scheduler
+//! immediately if so, or if a request to reschedule is pending. If the guard
+//! is dropped where the thread cannot yield (with the interrupts disabled, or
+//! in a trap handler), the work waits for the next trap, at most one tick
+//! later.
 //!
 //! The counter is per CPU rather than per thread, which is equivalent: a
 //! thread never leaves its CPU with a guard alive (the scheduler checks it).
@@ -36,13 +39,16 @@
 //! to check that it is never taken by an interrupt handler.
 //!
 //! See `docs/preemption.md`.
-//!
-//! TODO: Reschedule the thread as soon as the last guard is dropped, if a
-//! request to reschedule is pending (with a software interrupt, for example),
-//! instead of waiting for the next trap.
-use core::marker::PhantomData;
+use core::{cell::Cell, marker::PhantomData};
 
-use crate::arch;
+use macros::per_cpu;
+
+use crate::{arch, scheduler};
+
+/// Whether a trap of the current CPU resumed its thread instead of returning
+/// to the scheduler because a guard was alive.
+#[per_cpu]
+static PENDING: Cell<bool> = Cell::new(false);
 
 /// A guard that disables the preemption of the current thread for the
 /// duration of its lifetime, without disabling the interrupts.
@@ -74,10 +80,36 @@ impl Default for PreemptGuard {
 }
 
 impl Drop for PreemptGuard {
+    /// Enables the preemption again if this is the last guard. The thread then
+    /// returns to the scheduler immediately if a trap was deferred, or if a
+    /// request to reschedule is pending.
     fn drop(&mut self) {
         debug_assert_ne!(count(), 0, "More preemption guards dropped than created");
         arch::target::percpu::preempt_decrement();
+
+        // A trap handler (and the scheduler) must not yield: the trap it
+        // handles returns to the scheduler once it is done, if needed. An
+        // interrupt may serve the request between these checks and the yield,
+        // which then happens for nothing.
+        if enabled()
+            && arch::thread::in_thread()
+            && (PENDING.local().get() || scheduler::need_reschedule())
+        {
+            arch::thread::yield_now();
+        }
     }
+}
+
+/// Remembers that a trap of the current CPU could not return to the scheduler
+/// because the preemption was disabled. It must be called by the trap handler.
+pub(crate) fn set_pending() {
+    PENDING.local().set(true);
+}
+
+/// Forgets the deferred trap of the current CPU, if any: the scheduler is
+/// running.
+pub(crate) fn clear_pending() {
+    PENDING.local().set(false);
 }
 
 /// Returns the number of [`PreemptGuard`]s alive on the current CPU. It does
@@ -125,11 +157,12 @@ mod tests {
 
     use static_assertions::assert_not_impl_any;
 
-    use super::{PreemptGuard, count, enabled, without};
+    use super::{PreemptGuard, clear_pending, count, enabled, without};
     use crate::{
-        arch::{irq, smp},
+        arch::{self, irq, smp},
+        future,
         library::lock::spin::Spinlock,
-        scheduler,
+        scheduler::{self, policy::rr::RoundRobin},
         test::{ktest, wait},
         time::{duration::Duration, instant::Instant},
     };
@@ -143,6 +176,16 @@ mod tests {
     fn enable_irq() {
         // SAFETY: The interrupts are enabled in the test threads.
         unsafe { irq::enable() };
+    }
+
+    /// Spawns a thread, and returns the flag it sets once it runs.
+    fn spawn_witness() -> Arc<AtomicBool> {
+        let ran = Arc::new(AtomicBool::new(false));
+        scheduler::spawn({
+            let ran = Arc::clone(&ran);
+            move || ran.store(true, Ordering::SeqCst)
+        });
+        ran
     }
 
     #[ktest]
@@ -211,6 +254,97 @@ mod tests {
         assert_eq!(count(), 0, "A spinlock took a preemption guard");
         drop(guard);
         assert!(enabled());
+    }
+
+    /// The other CPUs are parked in the tests below: a spawned thread can only
+    /// run on the CPU of the test, once the thread of the test gives it up.
+    #[ktest]
+    fn dropping_the_last_guard_serves_a_pending_request() {
+        enable_irq();
+        // Several attempts, so that a timer interrupt right after the drop
+        // cannot make the test pass on its own.
+        for _ in 0..10 {
+            let guard = PreemptGuard::new();
+            let ran = spawn_witness();
+            scheduler::set_need_reschedule(true);
+            // A timer interrupt may have been deferred already: forget it, so
+            // that only the request is left.
+            clear_pending();
+            drop(guard);
+            assert!(ran.load(Ordering::SeqCst), "The request was not served");
+        }
+    }
+
+    #[ktest]
+    fn dropping_a_nested_guard_does_not_yield() {
+        enable_irq();
+        let outer = PreemptGuard::new();
+        let inner = PreemptGuard::new();
+        let ran = spawn_witness();
+        scheduler::set_need_reschedule(true);
+        drop(inner);
+        assert!(!ran.load(Ordering::SeqCst), "The thread gave up its CPU");
+        drop(outer);
+        assert!(ran.load(Ordering::SeqCst));
+    }
+
+    #[ktest]
+    fn dropping_a_guard_with_interrupts_disabled_does_not_yield() {
+        enable_irq();
+        let guard = PreemptGuard::new();
+        let ran = spawn_witness();
+        irq::without(|| {
+            scheduler::set_need_reschedule(true);
+            drop(guard);
+            assert!(!ran.load(Ordering::SeqCst), "The thread gave up its CPU");
+        });
+        // The request is served by the next trap.
+        assert!(wait::until(Duration::from_secs(5), || ran.load(Ordering::SeqCst)));
+    }
+
+    #[ktest]
+    fn dropping_a_guard_in_the_scheduler_does_not_yield() {
+        enable_irq();
+        let done = Arc::new(AtomicBool::new(false));
+        // A future is polled by the scheduler, with the interrupts enabled:
+        // yielding from there would panic.
+        future::executor::spawn({
+            let done = Arc::clone(&done);
+            async move {
+                assert!(irq::enabled());
+                assert!(!arch::thread::in_thread());
+                let guard = PreemptGuard::new();
+                scheduler::set_need_reschedule(true);
+                drop(guard);
+                done.store(true, Ordering::SeqCst);
+            }
+        });
+        assert!(wait::until(Duration::from_secs(5), || done.load(Ordering::SeqCst)));
+    }
+
+    /// Like the next test, this one runs while the other CPUs are parked.
+    #[ktest]
+    fn dropping_the_last_guard_runs_the_deferred_preemption() {
+        enable_irq();
+        // Several attempts, so that a timer interrupt right after the drop
+        // cannot make the test pass on its own.
+        for _ in 0..10 {
+            let ran = Arc::new(AtomicBool::new(false));
+            let guard = PreemptGuard::new();
+            {
+                let ran = Arc::clone(&ran);
+                scheduler::spawn(move || ran.store(true, Ordering::SeqCst));
+            }
+            // Longer than the time slice of this thread.
+            wait::for_duration(RoundRobin::QUANTUM + Duration::from_millis(10));
+            assert!(!ran.load(Ordering::SeqCst), "The thread was preempted");
+
+            drop(guard);
+            assert!(
+                ran.load(Ordering::SeqCst),
+                "The thread kept the CPU after its last guard was dropped"
+            );
+        }
     }
 
     /// The other CPUs are parked while the test runs (it is not declared with
