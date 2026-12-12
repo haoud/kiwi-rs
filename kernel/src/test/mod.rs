@@ -51,6 +51,7 @@ pub use crate::{expect, expect_eq, expect_ne};
 pub mod exclusive;
 pub mod options;
 pub mod qemu;
+pub mod thread;
 pub mod wait;
 
 /// The time after which a test is considered stuck, unless it sets another
