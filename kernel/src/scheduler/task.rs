@@ -108,9 +108,15 @@ pub enum TaskState {
     /// The thread is ready to run and is waiting to be scheduled on a CPU.
     Runnable,
 
+    /// The thread is about to wait for an event, but is still running on its
+    /// CPU. It becomes [`Self::Blocked`] once the scheduler removes it from the
+    /// CPU, or [`Self::Running`] again if it is woken up before.
+    Blocking,
+
     /// The thread is waiting for an event to occur before it can continue
     /// running. This could be waiting for I/O, a lock, or some other condition
-    /// to be met.
+    /// to be met. It is not running, and not selected to run until it is woken
+    /// up.
     Blocked,
 
     /// The thread has finished executing and is no longer active.
@@ -127,15 +133,19 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    /// Updates the state of the task to indicate that it is now blocked and
-    /// returns a copy of the new state.
+    /// Updates the state of a running task to indicate that it wants to block,
+    /// and returns a copy of the new state. The task is only blocked once it
+    /// is suspended (see [`Self::suspend`]).
+    ///
+    /// # Panics
+    /// Panics if the task is neither running nor already blocking or blocked.
     #[allow(clippy::return_self_not_must_use)]
     pub fn block(&mut self) -> Self {
         match self {
             TaskState::Running => {
-                *self = Self::Blocked;
+                *self = Self::Blocking;
             }
-            TaskState::Blocked => {}
+            TaskState::Blocking | TaskState::Blocked => {}
             _ => unreachable!("Invalid state transition (blocked): {:?}", self),
         }
         *self
@@ -153,6 +163,11 @@ impl TaskState {
                 // that the task is no longer running and is now ready to be
                 // scheduled again.
                 *self = Self::Runnable;
+            }
+            TaskState::Blocking => {
+                // The task leaves its CPU: it is now blocked, and whoever
+                // wakes it up must make it runnable again.
+                *self = Self::Blocked;
             }
             TaskState::Runnable => {
                 // Somehow, the task is being suspended while it is in the
@@ -177,6 +192,25 @@ impl TaskState {
             _ => unreachable!("Invalid state transition (suspended): {:?}", self),
         }
         *self
+    }
+
+    /// Wakes up a task that is blocking or blocked, and does nothing in the
+    /// other states. Returns true if the task became runnable, and must
+    /// therefore be given back to the scheduler policy: a task that is still
+    /// blocking has not left its CPU, and simply keeps running.
+    #[must_use]
+    pub fn wake(&mut self) -> bool {
+        match self {
+            TaskState::Blocking => {
+                *self = Self::Running;
+                false
+            }
+            TaskState::Blocked => {
+                *self = Self::Runnable;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Updates the state of the task to indicate that it is now running.
@@ -217,5 +251,53 @@ impl TaskState {
     #[must_use]
     pub fn is_blocked(&self) -> bool {
         matches!(self, Self::Blocked)
+    }
+}
+
+/// Tests of the transitions of [`TaskState`] when a task blocks and is woken
+/// up, as documented on each state: a task is only blocked once it has left its
+/// CPU, and only a task that has left its CPU must be made runnable again.
+#[cfg(test)]
+mod tests {
+    use super::TaskState;
+    use crate::test::ktest;
+
+    #[ktest]
+    fn a_task_is_blocked_only_once_suspended() {
+        let mut state = TaskState::Running;
+        assert_eq!(state.block(), TaskState::Blocking);
+        assert_eq!(state.suspend(), TaskState::Blocked);
+    }
+
+    #[ktest]
+    fn waking_a_blocking_task_keeps_it_running() {
+        let mut state = TaskState::Blocking;
+        assert!(!state.wake(), "A task still on its CPU was made runnable");
+        assert_eq!(state, TaskState::Running);
+        assert_eq!(state.suspend(), TaskState::Runnable);
+    }
+
+    #[ktest]
+    fn waking_a_blocked_task_makes_it_runnable_once() {
+        let mut state = TaskState::Blocked;
+        assert!(state.wake());
+        assert_eq!(state, TaskState::Runnable);
+        assert!(!state.wake(), "The task would be made runnable twice");
+    }
+
+    #[ktest]
+    fn waking_a_task_that_does_not_wait_changes_nothing() {
+        for initial in [
+            TaskState::Created,
+            TaskState::Running,
+            TaskState::Runnable,
+            TaskState::Exited,
+            TaskState::Killed,
+            TaskState::Zombie,
+        ] {
+            let mut state = initial;
+            assert!(!state.wake());
+            assert_eq!(state, initial);
+        }
     }
 }
