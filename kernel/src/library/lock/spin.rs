@@ -225,16 +225,13 @@ impl<T: ?Sized> Drop for SpinlockGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use alloc::{format, sync::Arc, vec};
-    use core::sync::atomic::{AtomicUsize, Ordering};
 
     use static_assertions::assert_not_impl_any;
 
     use super::{Spinlock, SpinlockGuard};
     use crate::{
         arch::{irq, smp},
-        scheduler,
-        test::{ktest, wait},
-        time::duration::Duration,
+        test::{ktest, thread},
     };
 
     // Releasing a lock restores the interrupts of the CPU that runs it: its
@@ -394,10 +391,9 @@ mod tests {
         const INCREMENTS: usize = 20_000;
         let threads = 2 * smp::cpu_count();
         let counter = Arc::new(Spinlock::new(0usize));
-        let done = Arc::new(AtomicUsize::new(0));
-        for i in 0..threads {
-            let (counter, done) = (Arc::clone(&counter), Arc::clone(&done));
-            scheduler::spawn(move || {
+        thread::spawn_many(threads, {
+            let counter = Arc::clone(&counter);
+            move |i| {
                 for _ in 0..INCREMENTS {
                     // A non-atomic read-modify-write: increments are lost
                     // without mutual exclusion.
@@ -409,12 +405,9 @@ mod tests {
                         counter.with_lock(|value| *value = core::hint::black_box(*value) + 1);
                     }
                 }
-                done.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        assert!(wait::until(Duration::from_secs(30), || done
-            .load(Ordering::SeqCst)
-            == threads));
+            }
+        })
+        .join();
         assert_eq!(*counter.lock(), threads * INCREMENTS);
     }
 }

@@ -171,8 +171,7 @@ mod tests {
 
     use crate::{
         arch::smp,
-        scheduler,
-        test::{ktest, wait},
+        test::{ktest, thread, wait},
         time::duration::Duration,
     };
 
@@ -184,16 +183,15 @@ mod tests {
         let cpus = smp::cpu_count();
         let stop = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicUsize::new(0));
-        for _ in 0..cpus {
+        let busy = thread::spawn_many(cpus, {
             let (stop, running) = (Arc::clone(&stop), Arc::clone(&running));
-            scheduler::spawn(move || {
+            move |_| {
                 running.fetch_add(1, Ordering::SeqCst);
                 while !stop.load(Ordering::SeqCst) {
                     core::hint::spin_loop();
                 }
-                running.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
+            }
+        });
         assert!(wait::until(Duration::from_secs(10), || running
             .load(Ordering::SeqCst)
             == cpus));
@@ -203,8 +201,6 @@ mod tests {
             super::end();
         }
         stop.store(true, Ordering::SeqCst);
-        assert!(wait::until(Duration::from_secs(10), || running
-            .load(Ordering::SeqCst)
-            == 0));
+        busy.join();
     }
 }

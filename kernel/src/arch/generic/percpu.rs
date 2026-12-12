@@ -342,10 +342,7 @@ pub fn align() -> usize {
 #[cfg(test)]
 mod tests {
     use alloc::{collections::BTreeMap, rc::Rc, sync::Arc};
-    use core::{
-        cell::Cell,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    use core::cell::Cell;
 
     use macros::per_cpu;
     use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -354,9 +351,7 @@ mod tests {
     use crate::{
         arch::{addr::PAGE_SIZE, smp},
         library::lock::spin::Spinlock,
-        scheduler,
-        test::{ktest, wait},
-        time::duration::Duration,
+        test::{ktest, thread},
     };
 
     // The reference of a guard is only valid on the CPU that created it.
@@ -406,10 +401,9 @@ mod tests {
         const ITERATIONS: usize = 2_000;
         let threads = 2 * smp::cpu_count();
         let copies = Arc::new(Spinlock::new(BTreeMap::new()));
-        let done = Arc::new(AtomicUsize::new(0));
-        for _ in 0..threads {
-            let (copies, done) = (Arc::clone(&copies), Arc::clone(&done));
-            scheduler::spawn(move || {
+        let spawned = thread::spawn_many(threads, {
+            let copies = Arc::clone(&copies);
+            move |_| {
                 for _ in 0..ITERATIONS {
                     let aligned = ALIGNED.local();
                     let cpu = smp::cpu_identifier();
@@ -430,12 +424,9 @@ mod tests {
                     let known = *copies.lock().entry(cpu).or_insert(address);
                     assert_eq!(known, address, "The copy of CPU {cpu} moved");
                 }
-                done.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        assert!(wait::until(Duration::from_secs(30), || done
-            .load(Ordering::SeqCst)
-            == threads));
+            }
+        });
+        spawned.join();
 
         // The copies of different CPUs are at different addresses.
         let copies = copies.lock();
