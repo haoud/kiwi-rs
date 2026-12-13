@@ -11,6 +11,14 @@ pub const INTERNAL_FREQ: usize = 1_193_180;
 /// The number of nanoseconds between each PIT internal tick.
 pub const PIT_TICK_NS: usize = 1_000_000_000 / INTERNAL_FREQ;
 
+/// The bit of the system control port B that drives the gate of the channel 2:
+/// the channel only counts while it is set.
+const CHANNEL2_GATE: u8 = 1 << 0;
+
+/// The bit of the system control port B that sends the output of the channel 2
+/// to the PC speaker.
+const SPEAKER_DATA: u8 = 1 << 1;
+
 /// Channel available for the PIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -77,9 +85,9 @@ static CHANNEL2: Port<u8, ReadWrite> = Port::new(0x42);
 /// block until the previous sleep operation is completed or until the sleep
 /// token returned by the previous call to this function is dropped.
 ///
-/// This function should not be called if the PC speaker is in use, as it will
-/// disable the speaker and disable the timer 2 gate, which may interfere with
-/// the speaker's functionality.
+/// This function should not be called if the PC speaker is in use: it
+/// reprograms the channel 2 of the PIT, which the speaker uses, disconnects the
+/// speaker and leaves the gate of the channel open.
 ///
 /// # Panics
 /// Panics if `ms` is not in the range (0, 50).
@@ -90,26 +98,22 @@ pub fn prepare_sleep(ms: usize) -> SleepToken<'static> {
     let token = SleepToken(SLEEP_LOCK.lock());
     let counter = (ms * 1_000_000) / PIT_TICK_NS;
 
-    // Disable the speaker output and the channel 2 gate to prepare for the
-    // sleep operation without being affected by the speaker's functionality
-    // or by the channel 2 gate being enabled from a previous sleep operation.
-    // SAFETY: This should not cause any side effects that could lead to
-    // undefined behavior or memory unsafety, as it only modifies the bits
-    // related to the speaker and the channel 2 gate.
+    // Disconnect the speaker, and close the gate so that the countdown does not
+    // start before the whole counter is written.
+    // SAFETY: This only modifies the bits of the speaker and of the gate of the
+    // channel 2, which has no effect on memory safety.
     unsafe {
-        SCP_B.clear_bits(0b11);
+        SCP_B.clear_bits(CHANNEL2_GATE | SPEAKER_DATA);
     }
 
     write_command(Channel::Ch2, Access::LoHibyte, OperatingMode::None);
     write_channel(Channel::Ch2, counter as u16);
 
-    // Start PIT channel 2 countdown.
-    // SAFETY: Enabling the timer 2 gate should not cause any side effects
-    // that could lead to undefined behavior or memory unsafety. It also
-    // does not enable the speaker output since we only set bit 1 and not
-    // bit 0, avoiding any interference with the speaker's functionality.
+    // Open the gate to start the countdown, leaving the speaker disconnected.
+    // SAFETY: This only modifies the bit of the gate of the channel 2, which
+    // has no effect on memory safety.
     unsafe {
-        SCP_B.set_bits(0b10);
+        SCP_B.set_bits(CHANNEL2_GATE);
     }
 
     token
@@ -201,5 +205,21 @@ fn write_channel(channel: Channel, value: u16) {
     unsafe {
         port.write_and_pause((value & 0xFF) as u8);
         port.write_and_pause((value >> 8) as u8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCP_B, perform_sleep, prepare_sleep};
+    use crate::test::ktest;
+
+    #[ktest]
+    fn a_sleep_opens_the_channel_2_gate_with_the_speaker_off() {
+        let token = prepare_sleep(1);
+        // SAFETY: Reading the system control port B has no side effect.
+        let state = unsafe { SCP_B.read() };
+        // Bit 0 is the gate of the channel 2, bit 1 the data of the speaker.
+        assert_eq!(state & 0b11, 0b01);
+        perform_sleep(token);
     }
 }
