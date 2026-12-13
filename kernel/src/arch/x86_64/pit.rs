@@ -1,5 +1,5 @@
 use crate::{
-    arch::x86_64::io::{InlinePort, Poll, Port, ReadWrite, Timeout, Write},
+    arch::x86_64::io::{InlinePort, Poll, PollResult, Port, ReadWrite, Timeout, Write},
     library::lock::spin::{Spinlock, SpinlockGuard},
 };
 
@@ -18,6 +18,15 @@ const CHANNEL2_GATE: u8 = 1 << 0;
 /// The bit of the system control port B that sends the output of the channel 2
 /// to the PC speaker.
 const SPEAKER_DATA: u8 = 1 << 1;
+
+/// The bit of the system control port B that reads the output of the channel 2,
+/// set once its countdown is over.
+const CHANNEL2_OUTPUT: u8 = 1 << 5;
+
+/// The number of reads of the output of the channel 2 after which a sleep is
+/// considered to never end. A read takes far more than 5 ns, so this is much
+/// longer than the longest sleep (50 ms).
+const SLEEP_TIMEOUT: Timeout = Timeout::Iter(10_000_000);
 
 /// Channel available for the PIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -128,16 +137,21 @@ pub fn prepare_sleep(ms: usize) -> SleepToken<'static> {
 /// function is called after the specified duration in [`prepare_sleep`] has
 /// already elapsed. See the documentation of [`prepare_sleep`] for more
 /// details.
+///
+/// # Panics
+/// Panics if the channel 2 does not reach 0 long after the duration of the
+/// sleep, which means that the PIT does not work: the timers cannot be
+/// calibrated without it.
 pub fn perform_sleep(token: SleepToken<'static>) {
     // Wait for the channel 2 of the PIT to reach 0, which indicates that the
     // sleep operation is complete.
-    // TODO: Maybe we should implement a timeout for this wait in case
-    // something goes wrong with the PIT after too many poll iterations, to
-    // avoid waiting indefinitely.
     // SAFETY: Polling this status bit is side-effect free for our use case.
-    unsafe {
-        SCP_B.poll_until(1 << 5, Poll::Set, Timeout::Infinite);
-    }
+    let result = unsafe { SCP_B.poll_until(CHANNEL2_OUTPUT, Poll::Set, SLEEP_TIMEOUT) };
+    assert_eq!(
+        result,
+        PollResult::Success,
+        "The channel 2 of the PIT never reached 0"
+    );
 
     // Drop the sleep token to allow other threads to perform sleep operations
     // and release the lock on the sleep functionality.
