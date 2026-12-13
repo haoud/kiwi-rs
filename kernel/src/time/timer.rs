@@ -403,24 +403,27 @@ impl TimerManager {
     /// from the active timers list. Also removes timers that have been
     /// cancelled by dropping their guards.
     pub fn handle_expired_timers(&self) {
-        // Drain all expired and inactive timers and collect expired timers.
-        // PERF: Instead of collecting all expired timers in a vector allocated
+        // Remove the expired and the cancelled timers from the list, and
+        // release the lock before doing anything else with them: dropping a
+        // timer drops what its callback captured, whose destructor may use
+        // the list of timers.
+        // PERF: Instead of collecting the removed timers in a vector allocated
         // on the heap, we could instead allocate a fixed-size array on the
-        // stack and fill it with expired timers, and repeat this process until
-        // there are no more expired timers.
-        let expired: Vec<Timer> = self
+        // stack and fill it with them, and repeat this process until there are
+        // no more timers to remove.
+        let removed: Vec<Timer> = self
             .timers
             .lock()
             .extract_if(.., |timer| timer.expired() || !timer.active())
-            .filter(Timer::active)
             .collect();
 
-        // Execute all expired timers. We need to do this outside of the lock
-        // on the active timers list to allow callbacks to modify the active
-        // timers list. Without this, a callback could deadlock the system by
-        // trying to acquire the active timers list lock. The timers that must
-        // run again are registered again with this manager.
-        for timer in expired {
+        // Execute the expired timers: a cancelled one is only dropped, by
+        // `run_callback`. We need to do this outside of the lock on the active
+        // timers list to allow callbacks to modify the active timers list.
+        // Without this, a callback could deadlock the system by trying to
+        // acquire the active timers list lock. The timers that must run again
+        // are registered again with this manager.
+        for timer in removed {
             if let Some(timer) = timer.run_callback() {
                 self.register_timer(timer).ignore();
             }
@@ -696,6 +699,50 @@ mod tests {
         drop(guard);
         manager.handle_expired_timers();
         assert_eq!(count.load(Ordering::SeqCst), 0, "A cancelled timer ran");
+    }
+
+    /// Captured by the callback of a timer: records, when it is dropped,
+    /// whether the list of timers of the manager was locked.
+    struct LockProbe {
+        manager: Arc<TimerManager>,
+        dropped_under_lock: Arc<Spinlock<Option<bool>>>,
+    }
+
+    impl Drop for LockProbe {
+        fn drop(&mut self) {
+            let locked = self.manager.timers.is_locked();
+            *self.dropped_under_lock.lock() = Some(locked);
+        }
+    }
+
+    #[ktest]
+    fn cancelled_timer_is_dropped_outside_of_the_lock() {
+        // A capture dropped under the lock would deadlock the CPU if its
+        // destructor registered or handled a timer.
+        for delay in [Duration::ZERO, Duration::from_secs(60)] {
+            let manager = Arc::new(TimerManager::new());
+            let dropped_under_lock = Arc::new(Spinlock::new(None));
+            let probe = LockProbe {
+                manager: Arc::clone(&manager),
+                dropped_under_lock: Arc::clone(&dropped_under_lock),
+            };
+            // Periodic, so that an expired timer is not run when registered.
+            let timer = Timer::new(
+                Instant::now() + delay,
+                TimerMode::Periodic(Duration::from_secs(60)),
+                Box::new(move |_| {
+                    let _probe = &probe;
+                }),
+            );
+            drop(manager.register_timer(timer));
+
+            manager.handle_expired_timers();
+            assert_eq!(
+                *dropped_under_lock.lock(),
+                Some(false),
+                "Cancelled timer not dropped, or dropped under the lock"
+            );
+        }
     }
 
     #[ktest]
