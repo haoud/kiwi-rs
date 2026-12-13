@@ -1,3 +1,5 @@
+use core::alloc::Layout;
+
 use macros::init;
 
 use crate::{
@@ -76,12 +78,12 @@ pub fn allocate_zeroed(size: usize, align: usize) -> *mut u8 {
 /// # Panics
 /// Panics if the boot memory map has not been initialized, if the boot memory
 /// has been reclaimed, if there is not enough free memory to satisfy the
-/// allocation request or if the requested size is zero.
+/// allocation request, if the requested size is zero or if the slice would be
+/// larger than `isize::MAX` bytes.
 #[must_use]
 pub fn allocate_slice<T: Copy>(count: usize, obj: T) -> &'static mut [T] {
-    let size = count * core::mem::size_of::<T>();
-    let align = core::mem::align_of::<T>();
-    let data = allocate(size, align).cast::<T>();
+    let layout = slice_layout::<T>(count);
+    let data = allocate(layout.size(), layout.align()).cast::<T>();
 
     for i in 0..count {
         // SAFETY: The allocated memory is guaranteed to be valid for writes
@@ -102,12 +104,12 @@ pub fn allocate_slice<T: Copy>(count: usize, obj: T) -> &'static mut [T] {
 /// # Panics
 /// Panics if the boot memory map has not been initialized, if the boot memory
 /// has been reclaimed, if there is not enough free memory to satisfy the
-/// allocation request or if the requested size is zero.
+/// allocation request, if the requested size is zero or if the slice would be
+/// larger than `isize::MAX` bytes.
 #[must_use]
 pub fn allocate_slice_from_fn<T, F: Fn() -> T>(count: usize, f: F) -> &'static mut [T] {
-    let size = count * core::mem::size_of::<T>();
-    let align = core::mem::align_of::<T>();
-    let data = allocate(size, align).cast::<T>();
+    let layout = slice_layout::<T>(count);
+    let data = allocate(layout.size(), layout.align()).cast::<T>();
 
     for i in 0..count {
         // SAFETY: The allocated memory is guaranteed to be valid for writes
@@ -155,4 +157,47 @@ pub fn reclaim_memory() -> arch::mem::MemoryMap {
         .expect("Boot memory map not initialized or already reclaimed");
     memmap.trim_free_regions();
     memmap
+}
+
+/// Returns the layout of a slice of `count` elements of type `T`.
+///
+/// # Panics
+/// Panics if the slice would be larger than `isize::MAX` bytes, the largest
+/// size of a Rust slice. An unchecked multiplication could instead wrap around
+/// and allocate less memory than the elements written in it.
+fn slice_layout<T>(count: usize) -> Layout {
+    Layout::array::<T>(count).expect("The boot slice is too large")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slice_layout;
+    use crate::test::ktest;
+
+    /// The largest number of `u64` that a slice can hold.
+    const MAX_COUNT: usize = isize::MAX as usize / size_of::<u64>();
+
+    #[ktest]
+    fn a_slice_layout_covers_all_its_elements() {
+        let layout = slice_layout::<u64>(3);
+        assert_eq!(layout.size(), 24);
+        assert_eq!(layout.align(), align_of::<u64>());
+    }
+
+    #[ktest]
+    fn the_largest_slice_has_a_layout() {
+        let layout = slice_layout::<u64>(MAX_COUNT);
+        assert_eq!(layout.size(), MAX_COUNT * size_of::<u64>());
+    }
+
+    #[ktest(should_panic)]
+    fn a_slice_larger_than_isize_max_is_rejected() {
+        let _ = slice_layout::<u64>(MAX_COUNT + 1);
+    }
+
+    #[ktest(should_panic)]
+    fn a_slice_whose_size_wraps_around_is_rejected() {
+        // The size in bytes wraps around to 8.
+        let _ = slice_layout::<u64>(usize::MAX / size_of::<u64>() + 2);
+    }
 }
