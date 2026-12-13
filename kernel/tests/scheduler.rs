@@ -303,3 +303,26 @@ fn spawning_many_threads_never_deadlocks() {
         assert_eq!(scheduler::task_count(), before);
     }
 }
+
+#[ktest(smp)]
+fn a_joining_thread_is_blocked_until_the_other_one_ends() {
+    let release = Arc::new(AtomicBool::new(false));
+    let target = scheduler::spawn({
+        let release = Arc::clone(&release);
+        move || {
+            while !release.load(Ordering::SeqCst) {
+                scheduler::schedule();
+            }
+        }
+    });
+    let joiner = scheduler::spawn(move || target.join());
+    let id = joiner.id();
+    assert!(
+        wait::until(TIMEOUT, || scheduler::tasks()
+            .contains(&(id, TaskState::Blocked))),
+        "The joining thread is not blocked"
+    );
+
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(joiner.join(), Ok(Ok(())));
+}

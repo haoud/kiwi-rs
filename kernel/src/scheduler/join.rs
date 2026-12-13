@@ -3,16 +3,17 @@
 //! [`spawn`](super::spawn) returns a [`JoinHandle`], used to wait for the
 //! thread and to get the value returned by its closure. The handle does not
 //! keep the task alive: it only shares with it a [`Completion`], which the
-//! scheduler signals once the task is removed and its memory is freed.
+//! scheduler signals once the task is removed and its memory is freed. A thread
+//! that joins another one is blocked until then.
 //!
 //! Unlike in `std`, a panic is not reported by [`JoinHandle::join`]: it stops
 //! the whole kernel. A thread killed by a CPU fault is reported instead.
 use alloc::sync::Arc;
 
 use crate::{
-    library::lock::spin::Spinlock,
+    library::{lock::spin::Spinlock, wait::WaitQueue},
     scheduler::{
-        self, preempt,
+        preempt,
         task::{Task, TaskState},
     },
 };
@@ -22,6 +23,9 @@ use crate::{
 pub(crate) struct Completion {
     /// The final state of the task, or `None` as long as it exists.
     state: Spinlock<Option<TaskState>>,
+
+    /// The threads waiting for the task to terminate.
+    waiters: WaitQueue,
 }
 
 impl Completion {
@@ -29,14 +33,22 @@ impl Completion {
     pub(crate) const fn new() -> Self {
         Self {
             state: Spinlock::new(None),
+            waiters: WaitQueue::new(),
         }
     }
 
-    /// Records that the task terminated in the given state. It must be called
-    /// once the task no longer exists.
+    /// Records that the task terminated in the given state, and wakes up the
+    /// threads waiting for it. It must be called once the task no longer
+    /// exists.
     pub(crate) fn finish(&self, state: TaskState) {
         debug_assert!(state.is_terminated());
         *self.state.lock() = Some(state);
+        self.waiters.wake_all();
+    }
+
+    /// Blocks the current thread until the task has terminated.
+    fn wait(&self) {
+        self.waiters.wait_until(|| self.state().is_some());
     }
 
     /// Returns the final state of the task, if it has terminated.
@@ -91,15 +103,15 @@ impl<T> JoinHandle<T> {
     /// returns: it is not counted by [`task_count`](super::task_count), and
     /// its kernel stack has been freed.
     ///
-    /// The calling thread gives up the CPU while it waits.
+    /// The calling thread is blocked while it waits.
     ///
     /// # Errors
     /// Returns an error if the thread terminated without returning a value:
     /// it was killed, or it exited before the end of its closure.
     ///
     /// # Panics
-    /// Panics if the interrupts or the preemption are disabled, or if it is
-    /// not called from a thread (see [`schedule`](super::schedule)).
+    /// Panics if the interrupts or the preemption are disabled, or if it has
+    /// to wait and is not called from a thread.
     pub fn join(self) -> Result<T, JoinError> {
         // Checked even if the thread has already finished, so that a misuse
         // does not depend on the timing.
@@ -107,9 +119,7 @@ impl<T> JoinHandle<T> {
             preempt::enabled(),
             "Joining a thread with the interrupts or the preemption disabled"
         );
-        while !self.is_finished() {
-            scheduler::schedule();
-        }
+        self.completion.wait();
         if self.completion.state() == Some(TaskState::Killed) {
             return Err(JoinError::Killed);
         }
@@ -136,7 +146,12 @@ mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
 
     use super::JoinError;
-    use crate::{arch, scheduler, test::ktest};
+    use crate::{
+        arch,
+        scheduler::{self, task::TaskState},
+        test::{ktest, wait},
+        time::duration::Duration,
+    };
 
     /// Returns true if a task with this identifier exists.
     fn exists(id: usize) -> bool {
@@ -187,6 +202,30 @@ mod tests {
         let id = handle.id();
         assert_eq!(handle.join(), Ok(()));
         assert!(!exists(id));
+    }
+
+    #[ktest]
+    fn a_thread_is_blocked_while_it_joins_another_one() {
+        let release = Arc::new(AtomicBool::new(false));
+        let target = scheduler::spawn({
+            let release = Arc::clone(&release);
+            move || {
+                while !release.load(Ordering::SeqCst) {
+                    scheduler::schedule();
+                }
+            }
+        });
+        let joiner = scheduler::spawn(move || target.join());
+        let id = joiner.id();
+        assert!(
+            wait::until(Duration::from_secs(1), || {
+                scheduler::tasks().contains(&(id, TaskState::Blocked))
+            }),
+            "The joining thread is not blocked"
+        );
+
+        release.store(true, Ordering::SeqCst);
+        assert_eq!(joiner.join(), Ok(Ok(())));
     }
 
     #[ktest]
