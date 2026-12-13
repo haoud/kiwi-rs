@@ -276,13 +276,33 @@ mod tests {
 }
 ```
 
-`crate::test::wait` provides helpers to wait for a condition with a timeout,
-and `crate::scheduler::spawn` runs code in other threads (on other
-processors with `smp`). The state of the kernel is shared by all the tests of
-a binary: a test must not rely on the order of the tests (which is shuffled),
-and must give back what it takes
-(memory, framebuffer...). In the console crate, the tests are standard host
-tests using `#[test]`.
+`crate::scheduler::spawn` runs code in another thread (on another processor
+with `smp`) and returns a handle, like `std::thread::spawn`. `join` waits for
+the thread and returns its value, or the reason why it did not return one:
+
+```rust
+assert_eq!(scheduler::spawn(|| 6 * 7).join(), Ok(42));
+
+let faulty = scheduler::spawn(raise_a_cpu_fault);
+assert_eq!(faulty.join(), Err(JoinError::Killed));
+```
+
+`crate::test::thread::spawn_many` spawns several threads running the same code
+with their index, and joins them all:
+
+```rust
+let values = thread::spawn_many(4, |index| index * 2).join();
+assert_eq!(values, [0, 2, 4, 6]);
+```
+
+Join the threads rather than waiting for a flag or a counter that they set:
+once `join` returns, the thread no longer exists. `crate::test::wait` provides
+helpers to wait for any other condition with a timeout.
+
+The state of the kernel is shared by all the tests of a binary: a test must
+not rely on the order of the tests (which is shuffled), and must give back
+what it takes (threads, memory, framebuffer...). In the console crate, the
+tests are standard host tests using `#[test]`.
 
 **An integration test.** Add a file in `kernel/tests/` with this header:
 

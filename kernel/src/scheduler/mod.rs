@@ -11,10 +11,13 @@ use crate::{
     time::{duration::Duration, instant::Instant},
 };
 
+pub mod join;
 pub mod load;
 pub mod policy;
 pub mod preempt;
 pub mod task;
+
+pub use join::{JoinError, JoinHandle};
 
 /// A trait that defines the behavior of a scheduler policy. A scheduler policy
 /// is responsible for determining which task to run next and how to manage the
@@ -171,40 +174,45 @@ pub unsafe fn setup() {
         .replace(Box::new(policy::rr::RoundRobin::new()));
 }
 
-/// Spawns a new kernel thread that will execute the given function.
+/// Spawns a new kernel thread that will execute the given function. The
+/// returned handle can be used to wait for the thread to exit, or dropped.
 ///
 /// # Panics
 /// This function panics if there is no scheduler policy set, which indicates
 /// that the scheduler has not been properly initialized or configured.
-pub fn spawn_fn(function: ThreadFn) {
-    let task = Arc::new(Task::new(arch::thread::Thread::kernel(function)));
-    TASKS.lock().push(Arc::clone(&task));
-    POLICY
-        .lock()
-        .as_mut()
-        .expect("No scheduler policy set")
-        .task_runnable(task);
+pub fn spawn_fn(function: ThreadFn) -> JoinHandle<()> {
+    let task = Task::new(arch::thread::Thread::kernel(function));
+    // The function never returns: there is no value to wait for.
+    let handle = JoinHandle::new(&task, Arc::new(Spinlock::new(Some(()))));
+    add_task(task);
+    handle
 }
 
-/// Spawns a new kernel thread that will execute the given closure.
+/// Spawns a new kernel thread that will execute the given closure. The
+/// returned handle can be used to wait for the thread and get the value
+/// returned by the closure, or dropped to let the thread run on its own.
 ///
 /// # Panics
 /// This function panics if there is no scheduler policy set, which indicates
 /// that the scheduler has not been properly initialized or configured.
-pub fn spawn<F>(f: F)
+pub fn spawn<F, T>(f: F) -> JoinHandle<T>
 where
-    F: FnOnce() + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
 {
-    let task = Arc::new(Task::new(arch::thread::Thread::from_closure(
+    let value = Arc::new(Spinlock::new(None));
+    let result = Arc::clone(&value);
+    let closure = move || {
+        let output = f();
+        result.lock().set(Some(output));
+    };
+    let task = Task::new(arch::thread::Thread::from_closure(
         kthread_runner,
-        Box::new(f),
-    )));
-    TASKS.lock().push(Arc::clone(&task));
-    POLICY
-        .lock()
-        .as_mut()
-        .expect("No scheduler policy set")
-        .task_runnable(task);
+        Box::new(closure),
+    ));
+    let handle = JoinHandle::new(&task, value);
+    add_task(task);
+    handle
 }
 
 /// Returns the number of tasks that currently exist in the system. A
@@ -464,14 +472,35 @@ pub fn run() -> ! {
                 .expect("No scheduler policy set")
                 .task_terminated(Arc::clone(&next));
 
+            let completion = Arc::clone(next.completion());
+
             // Free the task (and its kernel stack) before the lock is
             // released, so it is no longer counted only once its memory is
             // given back.
-            let mut tasks = TASKS.lock();
-            tasks.retain(|t| !Arc::ptr_eq(t, &next));
-            drop(next);
+            {
+                let mut tasks = TASKS.lock();
+                tasks.retain(|t| !Arc::ptr_eq(t, &next));
+                drop(next);
+            }
+
+            // Only now, so that a thread that joins this one finds it gone.
+            completion.finish(state);
         }
     }
+}
+
+/// Registers a new task and makes it runnable.
+///
+/// # Panics
+/// This function panics if there is no scheduler policy set.
+fn add_task(task: Task) {
+    let task = Arc::new(task);
+    TASKS.lock().push(Arc::clone(&task));
+    POLICY
+        .lock()
+        .as_mut()
+        .expect("No scheduler policy set")
+        .task_runnable(task);
 }
 
 /// A helper function that serves as the entry point for a kernel thread to

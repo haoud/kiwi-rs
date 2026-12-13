@@ -231,17 +231,13 @@ pub fn large_statistics() -> (u64, usize) {
 #[cfg(test)]
 mod tests {
     use alloc::{boxed::Box, sync::Arc, vec::Vec};
-    use core::{
-        alloc::Layout,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
+    use core::alloc::Layout;
 
     use crate::{
         arch::addr::PAGE_SIZE,
         library::lock::spin::Spinlock,
         mm::buddy,
-        test::{ktest, wait},
-        time::duration::Duration,
+        test::{ktest, thread},
     };
 
     #[ktest]
@@ -390,13 +386,12 @@ mod tests {
         const THREADS: usize = 8;
         const OBJECTS: usize = 2000;
         let handed: Arc<Spinlock<Vec<Box<[u8]>>>> = Arc::new(Spinlock::new(Vec::new()));
-        let done = Arc::new(AtomicUsize::new(0));
 
         // The threads allocate objects on any CPU, and free half of those
         // allocated by the other threads.
-        for thread in 0..THREADS {
-            let (handed, done) = (Arc::clone(&handed), Arc::clone(&done));
-            crate::scheduler::spawn(move || {
+        thread::spawn_many(THREADS, {
+            let handed = Arc::clone(&handed);
+            move |thread| {
                 for i in 0..OBJECTS {
                     let size = 1 + (i * 37 + thread * 11) % 3000;
                     let object =
@@ -411,14 +406,10 @@ mod tests {
                         assert!(previous.iter().all(|&b| b == byte), "Object corrupted");
                     }
                 }
-                done.fetch_add(1, Ordering::SeqCst);
-            });
-        }
+            }
+        })
+        .join();
 
-        let finished = wait::until(Duration::from_secs(10), || {
-            done.load(Ordering::SeqCst) == THREADS
-        });
-        assert!(finished, "The threads did not finish in time");
         for object in handed.lock().drain(..) {
             let byte = object[0];
             assert!(object.iter().all(|&b| b == byte), "Object corrupted");

@@ -1,4 +1,7 @@
 //! Kernel threads and the scheduler running on all the processors.
+//!
+//! Every test joins the threads it spawns: no thread is left behind to change
+//! the number of tasks seen by the next test.
 #![no_std]
 #![no_main]
 #![feature(custom_test_frameworks)]
@@ -9,14 +12,15 @@
 
 extern crate alloc;
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use kernel::{
     arch::{irq, smp},
     config::TIMER_HZ,
-    future, scheduler,
-    test::{ktest, wait},
+    future,
+    scheduler::{self, task::TaskState},
+    test::{ktest, thread, wait},
     time::{duration::Duration, instant::Instant},
 };
 
@@ -26,79 +30,50 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[ktest]
 fn spawned_threads_run_to_completion() {
-    let done = Arc::new(AtomicUsize::new(0));
-    for _ in 0..16 {
-        let done = Arc::clone(&done);
-        scheduler::spawn(move || {
-            done.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 16));
+    let values = thread::spawn_many(16, |index| index).join();
+    assert_eq!(values, (0..16).collect::<Vec<_>>());
 }
 
 #[ktest]
 fn finished_threads_are_removed() {
     let before = scheduler::task_count();
-    let done = Arc::new(AtomicUsize::new(0));
-    for _ in 0..8 {
-        let done = Arc::clone(&done);
-        scheduler::spawn(move || {
-            done.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 8));
-    // The threads of the previous tests may still be terminating when
-    // `before` is read, and be removed meanwhile: the number of tasks must go
-    // back to at most its initial value.
-    assert!(
-        wait::until(TIMEOUT, || scheduler::task_count() <= before),
-        "{} tasks remain instead of at most {before}",
-        scheduler::task_count()
-    );
+    thread::spawn_many(8, |_| ()).join();
+    assert_eq!(scheduler::task_count(), before);
 }
 
 #[ktest]
 fn task_count_counts_the_living_threads() {
-    // Threads that wait for a signal are alive: they are counted, and listed
-    // by `scheduler::tasks`, until they terminate.
     const THREADS: usize = 8;
+    let before = scheduler::task_count();
     let release = Arc::new(AtomicBool::new(false));
-    let started = Arc::new(AtomicUsize::new(0));
-    let exited = Arc::new(AtomicUsize::new(0));
-    for _ in 0..THREADS {
-        let (release, started, exited) = (
-            Arc::clone(&release),
-            Arc::clone(&started),
-            Arc::clone(&exited),
-        );
-        scheduler::spawn(move || {
-            started.fetch_add(1, Ordering::SeqCst);
+    let waiting = thread::spawn_many(THREADS, {
+        let release = Arc::clone(&release);
+        move |_| {
             while !release.load(Ordering::SeqCst) {
-                core::hint::spin_loop();
+                scheduler::schedule();
             }
-            exited.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    assert!(wait::until(TIMEOUT, || started.load(Ordering::SeqCst) == THREADS));
+        }
+    });
 
-    // This thread and the waiting ones are alive. The other threads may
-    // terminate meanwhile, but none of these ones.
-    let alive = scheduler::task_count();
+    // The other CPUs are parked, and the policy is round-robin: each thread
+    // starts, then yields until it is released.
+    scheduler::schedule();
+
+    // The threads are alive until they are released: they are counted, and
+    // listed by `scheduler::tasks`, like this one.
+    assert!(before >= 1, "This thread is not counted");
+    assert_eq!(scheduler::task_count(), before + THREADS);
     assert!(
-        alive > THREADS,
-        "{alive} tasks counted while {THREADS} threads and this one are alive"
+        scheduler::tasks()
+            .iter()
+            .all(|&(_, state)| state != TaskState::Created),
+        "A thread did not start"
     );
-    assert_eq!(scheduler::tasks().len(), alive);
+    assert_eq!(scheduler::tasks().len(), before + THREADS);
 
-    // When one of the threads terminates, only it is removed.
     release.store(true, Ordering::SeqCst);
-    assert!(wait::until(TIMEOUT, || exited.load(Ordering::SeqCst) == THREADS));
-    assert!(
-        wait::until(TIMEOUT, || scheduler::task_count() <= alive - THREADS),
-        "{} tasks remain, {alive} before {THREADS} threads terminated",
-        scheduler::task_count()
-    );
-    assert!(scheduler::task_count() >= 1, "This thread is not counted");
+    waiting.join();
+    assert_eq!(scheduler::task_count(), before);
 }
 
 /// The number of runs of `counting_thread`.
@@ -113,45 +88,37 @@ fn counting_thread() -> ! {
 #[ktest]
 fn threads_spawned_from_a_function_run() {
     let before = COUNTING_THREAD_RUNS.load(Ordering::SeqCst);
-    for _ in 0..4 {
-        scheduler::spawn_fn(counting_thread);
+    let threads: Vec<_> = (0..4)
+        .map(|_| scheduler::spawn_fn(counting_thread))
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join(), Ok(()));
     }
-    assert!(
-        wait::until(TIMEOUT, || COUNTING_THREAD_RUNS.load(Ordering::SeqCst)
-            == before + 4),
-        "{} threads out of 4 ran",
-        COUNTING_THREAD_RUNS.load(Ordering::SeqCst) - before
-    );
+    assert_eq!(COUNTING_THREAD_RUNS.load(Ordering::SeqCst), before + 4);
 }
 
 #[ktest(smp)]
 fn busy_threads_are_preempted() {
     // Twice more threads than processors, that never yield: only preemption
     // can let all of them (and this thread) run.
-    let threads = 2 * smp::cpu_count();
+    let count = 2 * smp::cpu_count();
     let stop = Arc::new(AtomicBool::new(false));
-    let progress: Arc<Vec<AtomicU64>> = Arc::new((0..threads).map(|_| AtomicU64::new(0)).collect());
-    let exited = Arc::new(AtomicUsize::new(0));
-    for i in 0..threads {
-        let (stop, progress, exited) = (
-            Arc::clone(&stop),
-            Arc::clone(&progress),
-            Arc::clone(&exited),
-        );
-        scheduler::spawn(move || {
+    let progress: Arc<Vec<AtomicU64>> = Arc::new((0..count).map(|_| AtomicU64::new(0)).collect());
+    let busy = thread::spawn_many(count, {
+        let (stop, progress) = (Arc::clone(&stop), Arc::clone(&progress));
+        move |index| {
             while !stop.load(Ordering::Relaxed) {
-                progress[i].fetch_add(1, Ordering::Relaxed);
+                progress[index].fetch_add(1, Ordering::Relaxed);
                 core::hint::spin_loop();
             }
-            exited.fetch_add(1, Ordering::SeqCst);
-        });
-    }
+        }
+    });
 
     let all_progressed = wait::until(TIMEOUT, || {
         progress.iter().all(|p| p.load(Ordering::Relaxed) > 0)
     });
     stop.store(true, Ordering::Relaxed);
-    assert!(wait::until(TIMEOUT, || exited.load(Ordering::SeqCst) == threads));
+    busy.join();
     assert!(all_progressed, "Some busy threads never ran");
 }
 
@@ -159,24 +126,22 @@ fn busy_threads_are_preempted() {
 fn threads_run_on_several_processors() {
     let count = smp::cpu_count();
     if count < 2 {
+        log::warn!("Nothing to check: there is a single processor");
         return;
     }
 
-    // Busy threads, each one recording the processors it ran on.
-    let seen = Arc::new(AtomicU64::new(0));
-    let done = Arc::new(AtomicUsize::new(0));
-    for _ in 0..2 * count {
-        let (seen, done) = (Arc::clone(&seen), Arc::clone(&done));
-        scheduler::spawn(move || {
-            wait::for_duration(Duration::from_millis(100));
-            let cpu = irq::without(smp::cpu_identifier);
-            seen.fetch_or(1 << cpu, Ordering::SeqCst);
-            done.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 2 * count));
-    let processors = seen.load(Ordering::SeqCst).count_ones();
-    assert!(processors >= 2, "All the threads ran on a single processor");
+    // Busy threads, each one returning the processor it ran on.
+    let processors: BTreeSet<u8> = thread::spawn_many(2 * count, |_| {
+        wait::for_duration(Duration::from_millis(100));
+        irq::without(smp::cpu_identifier)
+    })
+    .join()
+    .into_iter()
+    .collect();
+    assert!(
+        processors.len() >= 2,
+        "All the threads ran on a single processor"
+    );
 }
 
 #[ktest]
@@ -185,37 +150,32 @@ fn yielding_threads_do_not_make_their_processor_idle() {
     // on its processor must not find the processor idle either.
     let count = smp::cpu_count();
     let stop = Arc::new(AtomicBool::new(false));
-    let idle_seen = Arc::new(AtomicUsize::new(0));
-    let yielded = Arc::new(AtomicUsize::new(0));
-    for _ in 0..count {
-        let (stop, idle_seen) = (Arc::clone(&stop), Arc::clone(&idle_seen));
-        scheduler::spawn(move || {
+    // Each observer returns how many times it found its processor idle.
+    let observers = thread::spawn_many(count, {
+        let stop = Arc::clone(&stop);
+        move |_| {
+            let mut idle_seen = 0;
             while !stop.load(Ordering::SeqCst) {
                 if scheduler::load::is_idle() {
-                    idle_seen.fetch_add(1, Ordering::SeqCst);
+                    idle_seen += 1;
                 }
                 core::hint::spin_loop();
             }
-        });
-        let yielded = Arc::clone(&yielded);
-        scheduler::spawn(move || {
-            for _ in 0..10 {
-                scheduler::schedule();
-            }
-            yielded.fetch_add(1, Ordering::SeqCst);
-        });
-    }
-    // After each yield, a thread waits for the quantum of the busy threads.
-    let completed = wait::until(Duration::from_secs(30), || {
-        yielded.load(Ordering::SeqCst) == count
+            idle_seen
+        }
     });
+
+    // After each yield, a thread waits for the quantum of the observers.
+    thread::spawn_many(count, |_| {
+        for _ in 0..10 {
+            scheduler::schedule();
+        }
+    })
+    .join();
+
     stop.store(true, Ordering::SeqCst);
-    assert!(completed, "The yielding threads did not complete");
-    assert_eq!(
-        idle_seen.load(Ordering::SeqCst),
-        0,
-        "A running thread found its processor idle"
-    );
+    let idle_seen: usize = observers.join().into_iter().sum();
+    assert_eq!(idle_seen, 0, "A running thread found its processor idle");
 }
 
 #[ktest]
@@ -249,14 +209,10 @@ fn schedule_with_the_preemption_disabled_panics() {
 #[ktest]
 fn schedule_runs_the_other_threads_first() {
     // The other CPUs are parked, and the policy is round-robin: the spawned
-    // thread runs before this one gets the CPU back.
-    let ran = Arc::new(AtomicBool::new(false));
-    scheduler::spawn({
-        let ran = Arc::clone(&ran);
-        move || ran.store(true, Ordering::SeqCst)
-    });
+    // thread runs, and terminates, before this one gets the CPU back.
+    let thread = scheduler::spawn(|| ());
     scheduler::schedule();
-    assert!(ran.load(Ordering::SeqCst));
+    assert!(thread.is_finished());
 }
 
 #[ktest]
@@ -288,7 +244,7 @@ fn futures_are_polled_with_interrupts_enabled_after_their_thread_ends() {
     // (another thread may be runnable on the processor).
     let enabled = Arc::new(AtomicBool::new(true));
     let polled = Arc::new(AtomicBool::new(false));
-    scheduler::spawn({
+    let spawner = scheduler::spawn({
         let (enabled, polled) = (Arc::clone(&enabled), Arc::clone(&polled));
         move || {
             future::spawn(async move {
@@ -302,6 +258,7 @@ fn futures_are_polled_with_interrupts_enabled_after_their_thread_ends() {
             });
         }
     });
+    assert_eq!(spawner.join(), Ok(()));
     assert!(wait::until(TIMEOUT, || polled.load(Ordering::SeqCst)));
     assert!(
         enabled.load(Ordering::SeqCst),
@@ -313,18 +270,11 @@ fn futures_are_polled_with_interrupts_enabled_after_their_thread_ends() {
 fn locks_of_a_thread_restore_its_interrupts() {
     // The scheduler keeps no guard alive while a thread runs, so the locks of
     // the thread restore the interrupts of the thread, not the scheduler's.
-    let enabled = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
-    scheduler::spawn({
-        let (enabled, done) = (Arc::clone(&enabled), Arc::clone(&done));
-        move || {
-            drop(irq::IrqGuard::new());
-            enabled.store(irq::enabled(), Ordering::SeqCst);
-            done.store(true, Ordering::SeqCst);
-        }
+    let thread = scheduler::spawn(|| {
+        drop(irq::IrqGuard::new());
+        irq::enabled()
     });
-    assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst)));
-    assert!(enabled.load(Ordering::SeqCst));
+    assert_eq!(thread.join(), Ok(true));
 }
 
 #[ktest]
@@ -345,14 +295,11 @@ fn futures_run_to_completion() {
 fn spawning_many_threads_never_deadlocks() {
     // Threads are spawned by a preemptible thread: an interrupt may arrive at
     // any time during `spawn`, which must still never block the scheduler.
+    let before = scheduler::task_count();
     for _ in 0..30 {
-        let done = Arc::new(AtomicUsize::new(0));
-        for _ in 0..100 {
-            let done = Arc::clone(&done);
-            scheduler::spawn(move || {
-                done.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        assert!(wait::until(TIMEOUT, || done.load(Ordering::SeqCst) == 100));
+        thread::spawn_many(100, |_| ()).join();
+        // Even when the threads run on other processors, none of them exists
+        // once joined.
+        assert_eq!(scheduler::task_count(), before);
     }
 }
